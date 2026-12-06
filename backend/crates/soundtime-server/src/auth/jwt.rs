@@ -17,6 +17,13 @@ pub struct Claims {
     pub iat: i64,
     /// Expiration
     pub exp: i64,
+    /// Scopes of a long-lived API token.
+    ///
+    /// `None` for interactive JWT sessions, which keep full user access. API
+    /// tokens list the subset of `read`, `stream` and `write` they were minted
+    /// with. Never present in a signed JWT.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scopes: Option<Vec<String>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq)]
@@ -54,6 +61,7 @@ pub fn generate_token_pair(
         token_type: TokenType::Access,
         iat: now.timestamp(),
         exp: access_exp.timestamp(),
+        scopes: None,
     };
     let access_token = encode(&header, &access_claims, &key)?;
 
@@ -66,6 +74,7 @@ pub fn generate_token_pair(
         token_type: TokenType::Refresh,
         iat: now.timestamp(),
         exp: refresh_exp.timestamp(),
+        scopes: None,
     };
     let refresh_token = encode(&header, &refresh_claims, &key)?;
 

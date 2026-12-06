@@ -700,6 +700,15 @@ async fn main() {
                     "/p2p/tracks/{id}/rereference",
                     axum::routing::patch(api::p2p::rereference_remote_track),
                 )
+                // Scoped API token admin routes
+                .route(
+                    "/api-tokens",
+                    get(api::api_tokens::list_tokens).post(api::api_tokens::mint_token),
+                )
+                .route(
+                    "/api-tokens/{id}",
+                    axum::routing::delete(api::api_tokens::revoke_token),
+                )
                 // Plugin admin routes
                 .route("/plugins", get(api::plugins::list_plugins))
                 .merge(

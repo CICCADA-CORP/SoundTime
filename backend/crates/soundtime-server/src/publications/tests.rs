@@ -146,6 +146,7 @@ async fn withdraw(state: Arc<AppState>, owner: Uuid, id: Uuid) -> Result<()> {
         token_type: TokenType::Access,
         iat: 0,
         exp: 1,
+        scopes: None,
     };
     let status =
         crate::api::tracks::delete_track(State(state), Extension(AuthUser(claims)), Path(id))

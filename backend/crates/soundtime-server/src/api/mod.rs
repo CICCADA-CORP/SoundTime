@@ -1,5 +1,6 @@
 pub mod admin;
 pub mod albums;
+pub mod api_tokens;
 pub mod artists;
 pub mod audio;
 pub mod cache_pins;

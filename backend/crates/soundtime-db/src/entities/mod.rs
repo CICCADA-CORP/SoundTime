@@ -1,4 +1,5 @@
 pub mod album;
+pub mod api_token;
 pub mod artist;
 pub mod blocked_domain;
 pub mod favorite;
