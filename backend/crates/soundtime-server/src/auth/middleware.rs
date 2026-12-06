@@ -1,6 +1,6 @@
 use axum::{
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -9,12 +9,42 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
 use serde_json::json;
 use std::sync::Arc;
 
+use super::api_token::{self, ApiScope};
 use super::jwt::{validate_token, Claims, TokenType};
 use soundtime_db::AppState;
 
 /// Extension type to access authenticated user claims in handlers
 #[derive(Clone, Debug)]
 pub struct AuthUser(pub Claims);
+
+fn forbidden(message: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({ "error": message })),
+    )
+        .into_response()
+}
+
+/// Resolve a bearer value to claims, accepting both JWTs and API tokens.
+///
+/// Returns `None` when the value is neither a valid access JWT nor a live API
+/// token, so callers answer 401 without distinguishing the two.
+async fn bearer_claims(state: &AppState, token: &str) -> Option<Claims> {
+    if api_token::is_api_token(token) {
+        return api_token::authenticate(state, token).await;
+    }
+    validate_token(token, &state.jwt_secret)
+        .ok()
+        .filter(|claims| claims.token_type == TokenType::Access)
+}
+
+/// Scope an API token needs for a request on an ordinary protected route.
+fn required_scope(method: &Method) -> ApiScope {
+    match *method {
+        Method::GET | Method::HEAD | Method::OPTIONS => ApiScope::Read,
+        _ => ApiScope::Write,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub struct MediaListener(pub uuid::Uuid);
@@ -41,22 +71,28 @@ pub async fn require_auth(
         }
     };
 
-    match validate_token(token, &state.jwt_secret) {
-        Ok(claims) if claims.token_type == TokenType::Access => {
-            request.extensions_mut().insert(AuthUser(claims));
-            next.run(request).await
+    let claims = match bearer_claims(&state, token).await {
+        Some(claims) => claims,
+        None => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "Invalid or expired token" })),
+            )
+                .into_response();
         }
-        Ok(_) => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid token type, access token required" })),
-        )
-            .into_response(),
-        Err(_) => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "Invalid or expired token" })),
-        )
-            .into_response(),
+    };
+
+    let scope = required_scope(request.method());
+    if !api_token::has_scope(&claims, scope) {
+        return forbidden(&format!(
+            "This API token lacks the '{scope}' scope required for {} {}",
+            request.method(),
+            request.uri().path()
+        ));
     }
+
+    request.extensions_mut().insert(AuthUser(claims));
+    next.run(request).await
 }
 
 /// Middleware: require admin role
@@ -80,6 +116,12 @@ pub async fn require_admin(
                 .into_response();
         }
     };
+
+    // API tokens never reach admin routes: privilege escalation through a
+    // long-lived credential would be one leak away from full control.
+    if api_token::is_api_token(token) {
+        return forbidden("API tokens cannot access admin routes");
+    }
 
     match validate_token(token, &state.jwt_secret) {
         Ok(claims) if claims.token_type == TokenType::Access && claims.role == "admin" => {
@@ -131,7 +173,7 @@ pub async fn require_auth_if_private(
     request: Request,
     next: Next,
 ) -> Response {
-    private_access(&state, request, next, false, None).await
+    private_access(&state, request, next, false, false, None).await
 }
 
 pub async fn require_media_if_private(
@@ -139,7 +181,7 @@ pub async fn require_media_if_private(
     request: Request,
     next: Next,
 ) -> Response {
-    private_access(&state, request, next, true, None).await
+    private_access(&state, request, next, true, false, None).await
 }
 
 pub async fn require_stream_if_private(
@@ -147,32 +189,45 @@ pub async fn require_stream_if_private(
     request: Request,
     next: Next,
 ) -> Response {
-    private_access(&state, request, next, true, Some(&budget)).await
+    private_access(&state, request, next, true, true, Some(&budget)).await
 }
 
-fn authenticated_account(request: &mut Request, secret: &str, media: bool) -> Option<uuid::Uuid> {
+async fn authenticated_account(
+    request: &mut Request,
+    state: &AppState,
+    media: bool,
+) -> Option<Claims> {
     if let Some(user) = request.extensions().get::<AuthUser>() {
-        return Some(user.0.sub);
+        return Some(user.0.clone());
     }
-    let claims = request
+    let claims = match request
         .headers()
         .get("authorization")
         .and_then(|h| h.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
-        .and_then(|token| validate_token(token, secret).ok())
-        .filter(|claims| claims.token_type == TokenType::Access);
+    {
+        Some(token) => bearer_claims(state, token).await,
+        None => None,
+    };
     if let Some(claims) = claims {
-        let id = claims.sub;
-        request.extensions_mut().insert(AuthUser(claims));
-        return Some(id);
+        request.extensions_mut().insert(AuthUser(claims.clone()));
+        return Some(claims);
     }
     // A media grant identifies the listener only on these read-only routes.
     // It never installs a bearer identity or grants ordinary API access.
     if media {
-        super::media::account(request.headers(), secret)
-    } else {
-        None
+        return super::media::account(request.headers(), &state.jwt_secret)
+            .map(|id| Claims {
+                sub: id,
+                username: String::new(),
+                role: "user".into(),
+                token_type: TokenType::Access,
+                iat: 0,
+                exp: i64::MAX,
+                scopes: None,
+            });
     }
+    None
 }
 
 async fn private_access(
@@ -180,9 +235,24 @@ async fn private_access(
     mut request: Request,
     next: Next,
     media: bool,
+    stream: bool,
     budget: Option<&Arc<super::stream_budget::StreamBudget>>,
 ) -> Response {
-    let account = authenticated_account(&mut request, &state.jwt_secret, media);
+    let claims = authenticated_account(&mut request, state, media).await;
+    let account = claims.as_ref().map(|claims| claims.sub);
+    if let Some(claims) = claims.as_ref() {
+        let scope = if stream {
+            ApiScope::Stream
+        } else {
+            ApiScope::Read
+        };
+        if !api_token::has_scope(claims, scope) {
+            return forbidden(&format!(
+                "This API token lacks the '{scope}' scope required for {}",
+                request.uri().path()
+            ));
+        }
+    }
     if let Some(id) = account.filter(|_| media) {
         request.extensions_mut().insert(MediaListener(id));
     }
@@ -379,17 +449,22 @@ mod tests {
             .body(Body::empty())
             .unwrap();
         assert_eq!(
-            authenticated_account(&mut request, &state.jwt_secret, true),
+            authenticated_account(&mut request, &state, true)
+                .await
+                .map(|claims| claims.sub),
             Some(uid)
         );
         assert!(request.extensions().get::<AuthUser>().is_none());
-        assert_eq!(
-            authenticated_account(&mut request, &state.jwt_secret, false),
-            None
+        assert!(
+            authenticated_account(&mut request, &state, false)
+                .await
+                .is_none()
         );
         request.extensions_mut().insert(AuthUser(claims));
         assert_eq!(
-            authenticated_account(&mut request, &state.jwt_secret, true),
+            authenticated_account(&mut request, &state, true)
+                .await
+                .map(|claims| claims.sub),
             Some(uid)
         );
     }
