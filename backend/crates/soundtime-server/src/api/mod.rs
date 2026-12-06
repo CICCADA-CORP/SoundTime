@@ -1,4 +1,5 @@
 pub mod admin;
+pub mod api_tokens;
 pub mod albums;
 pub mod artists;
 pub mod audio;

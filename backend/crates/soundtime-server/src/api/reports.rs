@@ -729,6 +729,7 @@ mod tests {
             token_type: TokenType::Access,
             iat: 0,
             exp: 9999999999,
+            scopes: None,
         };
 
         let app = Router::new()
@@ -777,6 +778,7 @@ mod tests {
             token_type: TokenType::Access,
             iat: 0,
             exp: 9999999999,
+            scopes: None,
         };
 
         let app = Router::new()
@@ -827,6 +829,7 @@ mod tests {
             token_type: TokenType::Access,
             iat: 0,
             exp: 9999999999,
+            scopes: None,
         };
 
         let app = Router::new()

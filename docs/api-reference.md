@@ -24,7 +24,36 @@ Tokens are obtained via the [login](#post-apiauthlogin) or [refresh](#post-apiau
 |-----------|----------|-------|
 | Access token | 15 minutes | `Authorization: Bearer` header |
 | Refresh token | 7 days | POST body to `/api/auth/refresh` |
+| API token | Until revoked (optional expiry) | `Authorization: Bearer st_…` header |
 | Media cookie | Up to 10 minutes | Native browser requests for track streams, radio relays and artwork |
+
+### API tokens
+
+Integrations that cannot run the 15 minute / 7 day token cycle — a media server
+indexing the library and streaming tracks, a scheduled script — use a long-lived
+**API token** instead of a username and password.
+
+An administrator mints a token in the admin panel or over the API (see
+[API token management](#api-token-management)). The plaintext value, prefixed
+`st_`, is shown once; only its SHA-256 digest is stored. Send it exactly like an
+access token:
+
+```
+Authorization: Bearer st_XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX
+```
+
+A token carries a subset of these scopes:
+
+| Scope | Grants |
+|-------|--------|
+| `read` | `GET` on library, playlist, history and search endpoints, and artwork under `/api/media/…` |
+| `stream` | Audio streams: `/api/tracks/{id}/stream` and radio relays |
+| `write` | Non-`GET` requests on protected endpoints, including `POST /api/history` play reporting |
+
+A token without the scope a request needs is refused with `403` and an error
+naming the missing scope, whichever endpoint is called. API tokens never reach
+`/api/admin/…` routes, whatever their scopes: only an interactive admin session
+may manage the instance.
 
 ### Visibility Modes
 
@@ -890,7 +919,6 @@ Poll the task status after starting a sync or integrity check. A completed sync 
 ### P2P Peer Management
 
 #### `GET /api/admin/p2p/peers`
-
 List all connected and known P2P peers.
 
 #### `POST /api/admin/p2p/peers`
@@ -911,6 +939,59 @@ Remove a P2P peer.
 #### `POST /api/admin/p2p/peers/{node_id}/ping`
 
 Ping a specific P2P peer to check connectivity.
+
+---
+
+### API token management
+
+Admins mint and revoke the long-lived tokens described in
+[API tokens](#api-tokens). The plaintext token is returned once, by the mint
+call, and never by any other endpoint.
+
+#### `POST /api/admin/api-tokens`
+
+Mint a token.
+
+**Body** `application/json`
+```json
+{
+  "name": "musicassistant",
+  "scopes": ["read", "stream", "write"],
+  "user_id": "3f1c…",
+  "expires_in_days": 365
+}
+```
+
+`name` (1-255 characters) and a non-empty `scopes` subset of `read`, `stream`
+and `write` are required. `user_id` defaults to the authenticated admin and names
+the account whose library and history the token acts as. `expires_in_days` is
+optional (1-36500); without it the token does not expire.
+
+**Response** `201 Created`
+```json
+{
+  "id": "9a2b…",
+  "user_id": "3f1c…",
+  "username": "admin",
+  "name": "musicassistant",
+  "scopes": ["read", "stream", "write"],
+  "created_at": "2026-11-19T10:00:00+00:00",
+  "last_used_at": null,
+  "expires_at": "2027-11-19T10:00:00+00:00",
+  "revoked_at": null,
+  "token": "st_…"
+}
+```
+
+#### `GET /api/admin/api-tokens`
+
+List token metadata (never the token or its digest), newest first.
+
+#### `DELETE /api/admin/api-tokens/{id}`
+
+Revoke a token. Returns `204 No Content`; revoking an already revoked token
+returns `409`, and an unknown id `404`. A revoked token is rejected on the next
+request.
 
 ---
 
