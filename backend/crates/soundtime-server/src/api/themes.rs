@@ -801,7 +801,7 @@ pub async fn install_theme(
             tracing::error!(git_url = %body.git_url, "theme installation failed: {e}");
             (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("{e}") })),
+                Json(json!({ "error": e.to_string() })),
             )
         })?;
 
@@ -1005,7 +1005,7 @@ pub async fn update_theme(
         tracing::error!(theme_id = %id, "failed to update theme: {e}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("{e}") })),
+            Json(json!({ "error": e.to_string() })),
         )
     })?;
 
@@ -1029,7 +1029,7 @@ pub async fn uninstall_theme(
         tracing::error!(theme_id = %id, "failed to uninstall theme: {e}");
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("{e}") })),
+            Json(json!({ "error": e.to_string() })),
         )
     })?;
 

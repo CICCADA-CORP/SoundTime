@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Existing P2P installations require a stopped-volume backup before migrating the blob index. The application keeps P2P disabled until the backup is confirmed. [Upgrade and rollback instructions](docs/p2p-networking.md#upgrading-the-p2p-store)
 - The frontend uses SvelteKit 3 and Node.js 24 LTS. The backend build uses Rust 1.97 and enables the Redis integration in the Docker image.
 - The backend image requires a random `JWT_SECRET` of at least 32 bytes. Replacing this secret requires users to sign in again.
+- Administrators can mint scoped API tokens (`read`, `stream`, `write`) for integrations that cannot refresh a session, and revoke them. Only a SHA-256 digest is stored; the token is shown once. API tokens never reach the admin API. [API tokens](docs/api-reference.md#api-tokens)
 
 ## [2026-03-10]
 
