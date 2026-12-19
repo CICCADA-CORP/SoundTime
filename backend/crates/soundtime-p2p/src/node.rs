@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::blob_cache::BlobCache;
 use crate::blocked::is_peer_blocked;
 use crate::connection_pool::ConnectionPool;
-use crate::discovery::PeerRegistry;
+use crate::discovery::{PeerInfo, PeerRegistry};
 use crate::error::P2pError;
 use crate::musicbrainz::MusicBrainzClient;
 use crate::search_index::{BloomFilterData, SearchIndex};
@@ -76,6 +76,13 @@ fn presence_probe(
         _ => Err(P2pError::Connection(
             "legacy peer requires explicit follow before catalogue-producing ping".into(),
         )),
+    }
+}
+
+fn needs_catalog_retry(peer: Option<&PeerInfo>, received: u64) -> bool {
+    match peer {
+        Some(peer) if peer.is_online => peer.track_count > 0 && received < peer.track_count,
+        _ => true,
     }
 }
 
@@ -136,6 +143,7 @@ pub struct TrackAnnouncement {
     /// Sample rate in Hz (optional)
     pub sample_rate: Option<i32>,
     /// EndpointId of the instance that originally uploaded the track
+    #[serde(default)]
     pub origin_node: String,
     /// BLAKE3 hash of the cover art blob (if any)
     pub cover_hash: Option<String>,
@@ -1655,7 +1663,7 @@ impl P2pNode {
                     }
                 }
                 Ok(_) => {
-                    self.registry.upsert_peer(peer_id_str, None, 0).await;
+                    self.registry.touch_peer(peer_id_str).await;
                     warn!(peer = %peer_id_str, "seed peer responded with unexpected message");
                 }
                 Err(e) => {
@@ -2031,16 +2039,33 @@ impl P2pNode {
             let Ok(id) = peer.parse::<EndpointId>() else {
                 continue;
             };
-            if self
-                .registry
-                .get_peer(peer)
-                .await
-                .is_some_and(|p| p.is_online)
-            {
+            let registered = self.registry.get_peer(peer).await;
+            let online = registered.as_ref().is_some_and(|p| p.is_online);
+            let received = if online && registered.as_ref().is_some_and(|p| p.track_count > 0) {
+                remote_track::Entity::find()
+                    .filter(remote_track::Column::InstanceDomain.eq(format!("p2p://{peer}")))
+                    .count(&self.db)
+                    .await?
+            } else {
+                0
+            };
+            if !needs_catalog_retry(registered.as_ref(), received) {
                 continue;
             }
+            if online {
+                info!(
+                    %peer,
+                    received,
+                    expected = registered.as_ref().map_or(0, |p| p.track_count),
+                    "followed peer catalog incomplete — requesting again"
+                );
+            }
             let resume = async {
-                if let P2pMessage::Pong { .. } = self.ping_peer(EndpointAddr::new(id)).await? {
+                if online {
+                    self.resume_subscription(id).await?;
+                } else if let P2pMessage::Pong { .. } =
+                    self.ping_peer(EndpointAddr::new(id)).await?
+                {
                     self.resume_subscription(id).await?;
                 }
                 Ok::<_, P2pError>(())
@@ -2049,7 +2074,7 @@ impl P2pNode {
                 tokio::time::timeout(std::time::Duration::from_secs(5), resume).await,
                 Ok(Ok(()))
             ) {
-                debug!(%peer, "followed peer still unavailable");
+                debug!(%peer, "followed peer catalog retry failed");
             }
         }
         *after = if batch.len() == 8 {
@@ -2714,12 +2739,18 @@ impl P2pNode {
                                 let _permit = permit; // held for the duration
                                 match incoming.await {
                                     Ok(conn) => {
+                                        let peer_id = conn.remote_id().to_string();
                                         if let Err(e) = node.handle_connection(conn).await {
-                                            warn!("error handling connection: {e}");
+                                            warn!(%peer_id, "error handling connection: {e}");
+                                            node.registry.failed_since(&peer_id, chrono::Utc::now(), false).await;
                                         }
                                     }
                                     Err(e) => {
-                                        warn!("error accepting connection: {e}");
+                                        if e.to_string().contains("authentication failed") {
+                                            debug!("transient QUIC authentication failure while accepting connection: {e}");
+                                        } else {
+                                            warn!("error accepting connection: {e}");
+                                        }
                                     }
                                 }
                             });
@@ -2771,7 +2802,7 @@ impl P2pNode {
         }
 
         // Register the peer in our registry (marks it online with last_seen = now)
-        self.registry.upsert_peer(&peer_id, None, 0).await;
+        self.registry.touch_peer(&peer_id).await;
 
         // Accept bidirectional streams from this connection
         while let Ok((send, mut recv)) = conn.accept_bi().await {
@@ -2846,6 +2877,9 @@ impl P2pNode {
     /// create artist/album/track/remote_track records in the local database.
     /// Used by both AnnounceTrack (single) and CatalogSync (batch) handlers.
     async fn process_track_announcement(&self, mut ann: TrackAnnouncement, peer_id: &str) {
+        if ann.origin_node.is_empty() {
+            ann.origin_node = peer_id.to_owned();
+        }
         info!(
             hash = %ann.hash,
             title = %ann.title,
@@ -2853,7 +2887,7 @@ impl P2pNode {
             %peer_id,
             "processing track announcement"
         );
-        self.registry.upsert_peer(peer_id, None, 0).await;
+        self.registry.touch_peer(peer_id).await;
 
         // Check if we already have this track (by content_hash)
         let already_exists = track::Entity::find()
@@ -3582,6 +3616,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn online_peer_with_insufficient_remote_tracks_is_retried() {
+        let registry = PeerRegistry::new();
+        registry.upsert_peer("peer", None, 10).await;
+        registry.touch_peer("peer").await;
+        let peer = registry.get_peer("peer").await.unwrap();
+        assert_eq!(peer.track_count, 10);
+        assert!(needs_catalog_retry(Some(&peer), 9));
+        assert!(!needs_catalog_retry(Some(&peer), 10));
+
+        registry.upsert_peer("empty", None, 0).await;
+        let empty = registry.get_peer("empty").await.unwrap();
+        assert!(!needs_catalog_retry(Some(&empty), 0));
+        assert!(needs_catalog_retry(None, 0));
+
+        registry.mark_offline("peer").await;
+        let offline = registry.get_peer("peer").await.unwrap();
+        assert!(needs_catalog_retry(Some(&offline), 10));
+    }
+
+    #[tokio::test]
     async fn control_alpn_negotiates_in_both_directions() {
         use iroh::endpoint::{presets::Minimal, PortmapperConfig};
         let base = || {
@@ -3840,6 +3894,21 @@ mod tests {
         assert_eq!(decoded.title, "Song");
         assert_eq!(decoded.file_size, 8_000_000);
         assert_eq!(decoded.cover_hash.as_deref(), Some("cover123"));
+    }
+
+    #[test]
+    fn track_announcement_without_origin_node_remains_compatible() {
+        let wire = serde_json::json!({
+            "hash": "legacy-hash",
+            "title": "Legacy Song",
+            "artist_name": "Legacy Artist",
+            "duration_secs": 120.0,
+            "format": "MP3",
+            "file_size": 1000
+        });
+        let decoded: TrackAnnouncement = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.hash, "legacy-hash");
+        assert_eq!(decoded.origin_node, "");
     }
 
     #[tokio::test]

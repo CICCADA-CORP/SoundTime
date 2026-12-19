@@ -374,16 +374,20 @@ pub fn spawn_library_resync(node: Arc<P2pNode>, peer_node_id: String, tracker: S
         // Also run PEX for peer discovery (non-blocking, just fire and forget)
         node.discover_via_peer(nid).await;
 
-        // Send explicit RequestCatalog to the peer
-        if let Err(e) = node.request_catalog_from_peer(nid).await {
-            warn!(peer = %peer_node_id, "failed to request catalog from peer: {e}");
-            // Don't abort — the Ping handler may have already triggered a catalog send
-        }
+        // Send explicit RequestCatalog to the peer. A transient connection error can
+        // prevent every page from arriving, so retry an empty response twice.
+        'catalog: for attempt in 0..3 {
+            if let Err(e) = node.request_catalog_from_peer(nid).await {
+                warn!(peer = %peer_node_id, "failed to request catalog from peer: {e}");
+                // Don't abort — the Ping handler may have already triggered a catalog send
+            }
 
-        // Wait for incoming tracks from the peer (they arrive asynchronously via
-        // the CatalogSync handler). Poll the remote_track table until we reach the
-        // expected count or timeout.
-        if expected_tracks > 0 {
+            // Wait for incoming tracks from the peer (they arrive asynchronously via
+            // the CatalogSync handler). Poll the remote_track table until we reach the
+            // expected count or timeout.
+            if expected_tracks == 0 {
+                break;
+            }
             let db = node.db();
             let domain = normalize_instance_domain(&peer_node_id);
             let poll_interval = std::time::Duration::from_secs(2);
@@ -437,13 +441,22 @@ pub fn spawn_library_resync(node: Arc<P2pNode>, peer_node_id: String, tracker: S
                 if current_count == last_count {
                     stall_count += 1;
                     if stall_count >= max_stall {
+                        if current_count == 0 && attempt < 2 {
+                            info!(
+                                peer = %peer_node_id,
+                                "catalog reception stalled, retrying request (attempt {}/2)",
+                                attempt + 1
+                            );
+                            tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                            continue 'catalog;
+                        }
                         info!(
                             peer = %peer_node_id,
                             received = current_count,
                             expected = expected_tracks,
                             "catalog reception stalled — continuing with received tracks"
                         );
-                        break;
+                        break 'catalog;
                     }
                 } else {
                     stall_count = 0;
@@ -458,9 +471,10 @@ pub fn spawn_library_resync(node: Arc<P2pNode>, peer_node_id: String, tracker: S
                         timeout_secs,
                         "catalog reception timed out"
                     );
-                    break;
+                    break 'catalog;
                 }
             }
+            break;
         }
 
         // Phase 4: Exchange bloom filters for search

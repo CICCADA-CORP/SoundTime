@@ -293,7 +293,7 @@ pub async fn add_peer(
         }
         Ok(_) => {
             // Got a response but not a Pong — register anyway
-            node.registry().upsert_peer(&payload.node_id, None, 0).await;
+            node.registry().touch_peer(&payload.node_id).await;
             Ok((
                 StatusCode::OK,
                 Json(MessageResponse {
