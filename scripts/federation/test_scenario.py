@@ -266,6 +266,54 @@ class FederationScenarioTests(unittest.TestCase):
             scenario.quiet_catalogue([node], start, {}, "presence")
         self.assertTrue(scenario.no_audio(scenario.difference(start, scenario.counters([node]))))
 
+    def test_explicit_subscription_approves_only_a_recorded_request(self):
+        local = scenario.Instance("A", "http://unused")
+        provider = scenario.Instance("B", "http://unused")
+        local.node_id, provider.node_id = "peer-a", "peer-b"
+        local.call = Mock(return_value={"message": "Catalogue followed locally (peer not notified)"})
+        provider.call = Mock(side_effect=[
+            [{"node_id": local.node_id}],
+            {"message": f"Catalogue request from {local.node_id} approved"},
+        ])
+        local.subscribe(provider, True)
+        self.assertEqual(provider.call.call_args_list, [
+            call("/admin/p2p/peer-requests"),
+            call(f"/admin/p2p/peer-requests/{local.node_id}/approve", method="POST"),
+        ])
+
+        provider.call = Mock(return_value=[])
+        with self.assertRaisesRegex(scenario.ScenarioError, "peer not notified"):
+            local.subscribe(provider, True)
+        provider.call.assert_called_once_with("/admin/p2p/peer-requests")
+
+    def test_follow_connect_approves_provider_but_discovery_does_not(self):
+        local = scenario.Instance("A", "http://unused")
+        provider = scenario.Instance("B", "http://unused")
+        local.node_id, provider.node_id = "peer-a", "peer-b"
+
+        def local_response(path, **kwargs):
+            if path == "/admin/p2p/peers" and kwargs.get("method") == "POST":
+                return {"message": "peer added"}
+            if path == "/admin/p2p/peers":
+                return [{"node_id": provider.node_id, "is_online": True}]
+            return {"message": f"Pong {{ node_id: {provider.node_id} }}"}
+
+        local.call = Mock(side_effect=local_response)
+        provider.call = Mock(side_effect=[
+            [{"node_id": local.node_id}],
+            {"message": f"Catalogue request from {local.node_id} approved"},
+        ])
+        local.connect(provider, follow=True)
+        self.assertEqual(provider.call.call_args_list, [
+            call("/admin/p2p/peer-requests"),
+            call(f"/admin/p2p/peer-requests/{local.node_id}/approve", method="POST"),
+        ])
+
+        local.call.reset_mock()
+        provider.call.reset_mock()
+        local.connect(provider, follow=False)
+        provider.call.assert_not_called()
+
     def test_legacy_manual_add_preserves_omitted_follow(self):
         local = scenario.Instance("A", "http://unused")
         peer = scenario.Instance("B", "http://unused")

@@ -116,17 +116,37 @@ class Instance:
                 f"{self.name}: requested peer {other.name} is offline")
         # The existing add-peer route also returns HTTP 200 when the dial failed.
         self.ping(other)
+        if follow is True:
+            other.approve_catalog_request(self)
 
     def ping(self, other):
         pong = self.call(f"/admin/p2p/peers/{other.node_id}/ping", method="POST")
         require("pong" in pong["message"].lower() and other.node_id in pong["message"],
                 f"{self.name}: unverified Pong for {other.name}: {pong['message']}")
 
+    def approve_catalog_request(self, requester):
+        """Approve a request only when the remote explicit node recorded it."""
+        try:
+            pending = self.call("/admin/p2p/peer-requests")
+        except ScenarioError as error:
+            # Archived nodes predate incoming catalogue requests.
+            if "HTTP 404:" not in str(error):
+                raise
+            return False
+        if not any(row["node_id"] == requester.node_id for row in pending):
+            return False
+        result = self.call(f"/admin/p2p/peer-requests/{requester.node_id}/approve", method="POST")
+        require("approved" in result["message"].lower(),
+                f"{self.name}: request from {requester.name} was not approved: {result['message']}")
+        return True
+
     def subscribe(self, other, followed):
         result = self.call(f"/admin/p2p/peers/{other.node_id}/subscription",
                            method="PUT", body={"followed": followed})
         expected = "Catalogue followed" if followed else "Catalogue unfollowed"
-        require(result["message"] == expected, f"{self.name}: {result['message']}")
+        approved = followed and other.approve_catalog_request(self)
+        allowed = (expected, expected + " locally (peer not notified)") if approved else (expected,)
+        require(result["message"] in allowed, f"{self.name}: {result['message']}")
 
     def upload(self, title, pcm, extension="wav", mime="audio/wav", *, token=None, artist="SoundTime fixture", album=None):
         boundary = secrets.token_hex(24)
@@ -377,6 +397,7 @@ def discover_and_subscribe(nodes, mode, report, main_title, cancel_title):
     b.connect(c)  # Manual add with its default follows the catalogue.
     wait_for("legacy C's catalogue on B", lambda: b.search(cancel_title))
     c.connect(b)
+    require(b.approve_catalog_request(c), "B did not record the legacy catalogue request")
     wait_for("B's catalogue on legacy C", lambda: c.search("Firstlocal"))
     delta = difference(start, counters(nodes))
     measurements["mixed_after_follow"] = delta
@@ -856,8 +877,8 @@ def _exercise(args, report, stack):
 
     # C receives and verifies a full copy of A before creating its own independent
     # publication. This transfer is explicit and outside B's cold-read measurements.
-    a.connect(c)
-    c.connect(a)
+    a.connect(c, follow=True)
+    c.connect(a, follow=True)
     tracks["from_A_on_C"] = wait_for("A's publication in C's index", lambda: c.search(main_title))
     preload_start = counters(nodes)
     fetch_range(c, tracks["from_A_on_C"], main_audio, 0, len(main_audio))
@@ -868,7 +889,7 @@ def _exercise(args, report, stack):
     require(tracks["independent_C"] != tracks["from_A_on_C"], "C overwrote A's publication on upload")
     # A ping's response can precede asynchronous catalog import. Observe briefly even
     # on the legacy protocol, whose hash deduplication discards the second publication.
-    c.connect(b)
+    c.connect(b, follow=True)
     deadline = time.monotonic() + 4
     while True:
         independent = b.search(other_title)

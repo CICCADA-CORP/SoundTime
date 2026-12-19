@@ -102,8 +102,10 @@ def run(args, report):
     version = report["historical_backend"]["pong_version"]
     require(c.node_id in reply and f'version: Some("{version}")' in reply and "Pong" in reply,
             "The authenticated v1 Pong did not come from the archived build")
-    # This independent old-to-new v1 Ping now requests B's catalogue.
+    # This independent old-to-new v1 Ping now requests B's catalogue. The
+    # current provider explicitly approves it before exporting to the archive.
     c.ping(b)
+    require(b.approve_catalog_request(c), "B did not record the historical catalogue request")
     from_c = wait_for("historical catalogue on B", lambda: public_track(b, historic))
     from_b = wait_for("current catalogue on C", lambda: public_track(c, modern))
     report["credit_interop"] = {"B": inspect_credit_pair(b), "C": inspect_credit_pair(c, archived=True)}
