@@ -124,6 +124,7 @@ mod tests {
                     share_identity: false,
                     follows_recipient: false,
                     versioned_catalog: true,
+                    explicit_catalog: Some(true),
                 })?;
                 send.write_all(&(bytes.len() as u32).to_be_bytes()).await?;
                 send.write_all(&bytes).await?;

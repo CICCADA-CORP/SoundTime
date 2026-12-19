@@ -309,6 +309,7 @@ pub fn spawn_library_resync(node: Arc<P2pNode>, peer_node_id: String, tracker: S
                 node_id: ref nid_str,
                 track_count,
                 version,
+                ..
             }) => {
                 node.registry()
                     .upsert_peer_versioned(nid_str, None, track_count, version)

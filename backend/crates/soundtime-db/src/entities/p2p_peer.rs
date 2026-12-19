@@ -8,6 +8,8 @@ pub struct Model {
     pub node_id: String,
     pub name: Option<String>,
     pub version: Option<String>,
+    /// Remote catalogue mode; absent for peers running an older protocol.
+    pub explicit_catalog: Option<bool>,
     pub track_count: i64,
     pub is_online: bool,
     pub last_seen_at: DateTimeWithTimeZone,

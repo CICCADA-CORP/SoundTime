@@ -25,6 +25,9 @@ pub struct PeerInfo {
     /// Software version reported by the peer (e.g. "0.1.42")
     #[serde(default)]
     pub version: Option<String>,
+    /// Remote catalogue mode; `None` means the peer predates mode negotiation.
+    #[serde(default)]
+    pub explicit_catalog: Option<bool>,
     /// Number of tracks the peer has announced
     pub track_count: u64,
     /// Last time we heard from this peer (UTC timestamp)
@@ -68,7 +71,7 @@ impl PeerRegistry {
 
     /// Register presence without discarding the last announced catalog size.
     pub async fn touch_peer(&self, node_id: &str) {
-        self.update_peer(node_id, None, None, None).await;
+        self.update_peer(node_id, None, None, None, None).await;
     }
 
     /// Register or update a peer.
@@ -85,7 +88,21 @@ impl PeerRegistry {
         track_count: u64,
         version: Option<String>,
     ) {
-        self.update_peer(node_id, name, Some(track_count), version)
+        self.upsert_peer_observed(node_id, name, track_count, version, None)
+            .await;
+    }
+
+    /// Record a presence response. An absent mode never erases a previously
+    /// negotiated value, just like an absent name or software version.
+    pub async fn upsert_peer_observed(
+        &self,
+        node_id: &str,
+        name: Option<String>,
+        track_count: u64,
+        version: Option<String>,
+        explicit_catalog: Option<bool>,
+    ) {
+        self.update_peer(node_id, name, Some(track_count), version, explicit_catalog)
             .await;
     }
 
@@ -95,6 +112,7 @@ impl PeerRegistry {
         name: Option<String>,
         track_count: Option<u64>,
         version: Option<String>,
+        explicit_catalog: Option<bool>,
     ) {
         let mut peers = self.peers.write().await;
         let now = chrono::Utc::now();
@@ -103,6 +121,7 @@ impl PeerRegistry {
             node_id: node_id.to_owned(),
             name: None,
             version: None,
+            explicit_catalog: None,
             track_count: 0,
             last_seen: now,
             is_online: true,
@@ -119,6 +138,9 @@ impl PeerRegistry {
         }
         if version.is_some() {
             info.version = version;
+        }
+        if let Some(explicit_catalog) = explicit_catalog {
+            info.explicit_catalog = Some(explicit_catalog);
         }
         if transition {
             let info = info.clone();
@@ -142,6 +164,7 @@ impl PeerRegistry {
             node_id: node_id.to_owned(),
             name: None,
             version: None,
+            explicit_catalog: None,
             track_count: 0,
             last_seen: chrono::DateTime::UNIX_EPOCH,
             checked_at: chrono::DateTime::UNIX_EPOCH,
@@ -225,6 +248,7 @@ impl PeerRegistry {
                 node_id: row.node_id,
                 name: row.name,
                 version: row.version,
+                explicit_catalog: row.explicit_catalog,
                 track_count: row.track_count as u64,
                 last_seen: row.last_seen_at.into(),
                 checked_at: now,
@@ -243,7 +267,8 @@ async fn write_peers(db: &impl ConnectionTrait, peers: &[PeerInfo]) -> Result<()
         .iter()
         .map(|p| {
             serde_json::json!({"id":p.node_id,"name":p.name,"version":p.version,
-        "tracks":p.track_count,"online":p.is_online,"seen":p.last_seen,"checked":p.checked_at})
+        "explicit":p.explicit_catalog,"tracks":p.track_count,"online":p.is_online,
+        "seen":p.last_seen,"checked":p.checked_at})
         })
         .collect();
     db.execute(Statement::from_sql_and_values(
@@ -545,6 +570,26 @@ mod tests {
         assert!(!registry.get_peer("unreachable").await.unwrap().is_online);
     }
 
+    #[tokio::test]
+    async fn legacy_presence_does_not_erase_a_known_catalogue_mode() {
+        let registry = PeerRegistry::new();
+        registry
+            .upsert_peer_observed("modern", None, 1, None, Some(true))
+            .await;
+        registry
+            .upsert_peer_observed("modern", None, 2, None, None)
+            .await;
+        assert_eq!(
+            registry.get_peer("modern").await.unwrap().explicit_catalog,
+            Some(true)
+        );
+        registry.touch_peer("legacy").await;
+        assert_eq!(
+            registry.get_peer("legacy").await.unwrap().explicit_catalog,
+            None
+        );
+    }
+
     // ── PeerInfo serde roundtrip ─────────────────────────────────────
 
     #[test]
@@ -553,6 +598,7 @@ mod tests {
             node_id: "abc123".to_string(),
             name: Some("Test Peer".to_string()),
             version: Some("0.1.0".to_string()),
+            explicit_catalog: None,
             track_count: 42,
             last_seen: chrono::Utc::now(),
             checked_at: chrono::Utc::now(),
@@ -572,6 +618,7 @@ mod tests {
             node_id: "x".to_string(),
             name: None,
             version: None,
+            explicit_catalog: None,
             track_count: 0,
             last_seen: chrono::Utc::now(),
             checked_at: chrono::Utc::now(),
@@ -589,6 +636,7 @@ mod tests {
             node_id: "id".to_string(),
             name: Some("name".to_string()),
             version: Some("0.1.0".to_string()),
+            explicit_catalog: None,
             track_count: 10,
             last_seen: chrono::Utc::now(),
             checked_at: chrono::Utc::now(),
@@ -606,6 +654,7 @@ mod tests {
             node_id: "dbg".to_string(),
             name: None,
             version: None,
+            explicit_catalog: None,
             track_count: 0,
             last_seen: chrono::Utc::now(),
             checked_at: chrono::Utc::now(),

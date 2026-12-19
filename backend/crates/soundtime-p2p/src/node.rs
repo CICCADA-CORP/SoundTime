@@ -180,6 +180,10 @@ pub enum P2pMessage {
         follows_recipient: bool,
         #[serde(default)]
         versioned_catalog: bool,
+        /// Whether the sender requires approval before exporting its catalogue.
+        /// Missing on older peers, whose mode remains unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit_catalog: Option<bool>,
     },
     StopCatalog,
     CatalogChanged,
@@ -192,6 +196,10 @@ pub enum P2pMessage {
         /// Software version of the peer (e.g. "0.1.42")
         #[serde(default)]
         version: Option<String>,
+        /// Whether the sender requires approval before exporting its catalogue.
+        /// Missing on older peers, whose mode remains unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit_catalog: Option<bool>,
     },
     /// Peer exchange — share list of known peer EndpointIds for network discovery
     PeerExchange {
@@ -1483,11 +1491,18 @@ impl P2pNode {
                 node_id,
                 track_count,
                 version,
+                explicit_catalog,
             } = &reply
             {
                 if node_id == &source {
                     registry
-                        .upsert_peer_versioned(&source, None, *track_count, version.clone())
+                        .upsert_peer_observed(
+                            &source,
+                            None,
+                            *track_count,
+                            version.clone(),
+                            *explicit_catalog,
+                        )
                         .await;
                 }
             }
@@ -1542,6 +1557,7 @@ impl P2pNode {
                 share_identity,
                 follows_recipient,
                 versioned_catalog,
+                explicit_catalog,
             } if matches!(probe, P2pMessage::Presence { .. })
                 && node_id == peer_addr.id.to_string() =>
             {
@@ -1556,6 +1572,7 @@ impl P2pNode {
                     node_id,
                     track_count,
                     version,
+                    explicit_catalog,
                 }
             }
             msg @ P2pMessage::Pong { .. } if matches!(probe, P2pMessage::Ping) => msg,
@@ -3237,6 +3254,7 @@ impl P2pNode {
                         share_identity: self._config.share_identity,
                         follows_recipient: ours.followed,
                         versioned_catalog: self.versioned_catalog(),
+                        explicit_catalog: Some(self.explicit_catalog()),
                     }
                 } else {
                     self.catalogs.capability(remote, false).await;
@@ -3245,6 +3263,7 @@ impl P2pNode {
                         node_id: node_id.to_string(),
                         track_count,
                         version: Some(crate::build_version().to_string()),
+                        explicit_catalog: Some(self.explicit_catalog()),
                     }
                 };
                 let pong_bytes = serde_json::to_vec(&pong)?;
@@ -3763,6 +3782,7 @@ mod tests {
             node_id: "abc123".to_string(),
             track_count: 42,
             version: Some("0.1.5".to_string()),
+            explicit_catalog: Some(true),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         let decoded: P2pMessage = serde_json::from_slice(&bytes).unwrap();
@@ -3771,13 +3791,41 @@ mod tests {
                 node_id,
                 track_count,
                 version,
+                explicit_catalog,
             } => {
                 assert_eq!(node_id, "abc123");
                 assert_eq!(track_count, 42);
                 assert_eq!(version, Some("0.1.5".to_string()));
+                assert_eq!(explicit_catalog, Some(true));
             }
             _ => panic!("expected Pong"),
         }
+    }
+
+    #[test]
+    fn legacy_presence_replies_leave_catalogue_mode_unknown() {
+        let presence: P2pMessage = serde_json::from_str(
+            r#"{"PresenceReply":{"node_id":"peer","track_count":3,"version":null,"share_identity":false,"follows_recipient":false}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            presence,
+            P2pMessage::PresenceReply {
+                explicit_catalog: None,
+                ..
+            }
+        ));
+
+        let pong: P2pMessage =
+            serde_json::from_str(r#"{"Pong":{"node_id":"peer","track_count":3,"version":null}}"#)
+                .unwrap();
+        assert!(matches!(
+            pong,
+            P2pMessage::Pong {
+                explicit_catalog: None,
+                ..
+            }
+        ));
     }
 
     #[test]
