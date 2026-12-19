@@ -136,6 +136,7 @@ pub struct TrackAnnouncement {
     /// Sample rate in Hz (optional)
     pub sample_rate: Option<i32>,
     /// EndpointId of the instance that originally uploaded the track
+    #[serde(default)]
     pub origin_node: String,
     /// BLAKE3 hash of the cover art blob (if any)
     pub cover_hash: Option<String>,
@@ -2846,6 +2847,9 @@ impl P2pNode {
     /// create artist/album/track/remote_track records in the local database.
     /// Used by both AnnounceTrack (single) and CatalogSync (batch) handlers.
     async fn process_track_announcement(&self, mut ann: TrackAnnouncement, peer_id: &str) {
+        if ann.origin_node.is_empty() {
+            ann.origin_node = peer_id.to_owned();
+        }
         info!(
             hash = %ann.hash,
             title = %ann.title,
@@ -3840,6 +3844,21 @@ mod tests {
         assert_eq!(decoded.title, "Song");
         assert_eq!(decoded.file_size, 8_000_000);
         assert_eq!(decoded.cover_hash.as_deref(), Some("cover123"));
+    }
+
+    #[test]
+    fn track_announcement_without_origin_node_remains_compatible() {
+        let wire = serde_json::json!({
+            "hash": "legacy-hash",
+            "title": "Legacy Song",
+            "artist_name": "Legacy Artist",
+            "duration_secs": 120.0,
+            "format": "MP3",
+            "file_size": 1000
+        });
+        let decoded: TrackAnnouncement = serde_json::from_value(wire).unwrap();
+        assert_eq!(decoded.hash, "legacy-hash");
+        assert_eq!(decoded.origin_node, "");
     }
 
     #[tokio::test]
