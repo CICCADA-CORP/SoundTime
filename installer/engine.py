@@ -712,6 +712,10 @@ def enable_lan(settings, report):
     _docker_ready()
     with _lock(path):
         state = _prepare(path)
+        running = _docker("ps", "--filter", f"label=com.docker.compose.project={state['project']}",
+                          "--filter", "status=running", "--format", "{{.ID}}")
+        if running.returncode == 0 and not running.stdout.strip():
+            raise ValueError("The installation is stopped. Start it first (docker compose up -d) then run enable-lan again.")
         # A different process or instance must not be able to satisfy the bootstrap probe.
         if (s["port"] not in _port_owner(state["project"], "nginx", 80)
                 or _unseal(path / "compose.override.yaml") not in (_override(s), _override(s, True))):

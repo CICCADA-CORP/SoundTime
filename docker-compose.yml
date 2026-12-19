@@ -112,6 +112,7 @@ services:
   nginx:
     image: nginx:alpine
     restart: unless-stopped
+    # The installer overrides this mapping via compose.override.yaml (!override); its private mode is the safe default.
     ports:
       - "${NGINX_PORT:-8880}:80"
     volumes:
