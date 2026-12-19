@@ -105,6 +105,23 @@ class TerminalTests(unittest.TestCase):
         self.assertEqual(sent, saved)
         self.assertTrue(sent["storage"]["reuseCredentials"])
 
+    def test_install_output_shows_public_and_local_addresses(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli._show({"ok": True, "url": "http://127.0.0.1:80/",
+                       "publicUrl": "http://203.0.113.10:80/", "localUrl": "http://127.0.0.1:80/"})
+        text = output.getvalue()
+        self.assertIn("SoundTime is ready.\nWeb address  http://203.0.113.10:80/\n", text)
+        self.assertIn("Local address  http://127.0.0.1:80/\n", text)
+        self.assertIn("--port PORT", text)
+
+    def test_install_output_marks_public_ip_detection_fallback(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            cli._show({"ok": True, "publicUrl": "http://192.168.1.20:8880/",
+                       "localUrl": "http://127.0.0.1:8880/", "publicAddressLocal": True})
+        self.assertIn("http://192.168.1.20:8880/ (local address — could not detect public IP)", output.getvalue())
+
     def test_wizard_first_question_and_cancel_before_writes(self):
         prompts = []
         def response(prompt):

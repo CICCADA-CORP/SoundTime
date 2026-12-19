@@ -130,9 +130,85 @@ check_prerequisites() {
   success "Docker daemon is running"
 }
 
-# ── Install directory ────────────────────────────────────────────
+# ── Install directory & web port ─────────────────────────────────
 INSTALL_DIR="${SOUNDTIME_INSTALL_DIR:-$HOME/soundtime}"
 REPO_URL="https://github.com/CICCADA-CORP/SoundTime.git"
+REQUESTED_PORT="${PORT:-${NGINX_PORT:-}}"
+PORT=""
+
+# Return 0 when the TCP port is occupied, 1 when it is free, and 2 when
+# neither ss nor netstat is available to perform the check.
+port_in_use() {
+  local port="$1" listeners
+  if check_command ss && listeners=$(ss -ltnH 2>/dev/null); then
+    printf '%s\n' "$listeners" | awk -v port="$port" '
+      $4 ~ (":" port "$") { found=1 }
+      END { exit found ? 0 : 1 }
+    '
+    return $?
+  fi
+  if check_command netstat && listeners=$(netstat -an 2>/dev/null); then
+    printf '%s\n' "$listeners" | awk -v port="$port" '
+      toupper($NF) == "LISTEN" && ($4 ~ (":" port "$") || $4 ~ ("\\." port "$")) { found=1 }
+      END { exit found ? 0 : 1 }
+    '
+    return $?
+  fi
+  return 2
+}
+
+existing_nginx_running() {
+  {
+    docker compose ps --status running --services 2>/dev/null || docker-compose ps --services 2>/dev/null
+  } | grep -qx 'nginx'
+}
+
+configure_port() {
+  local saved_port="" status
+  if [ -f .env ]; then
+    saved_port=$(sed -n 's/^NGINX_PORT=//p' .env | tail -1)
+  fi
+
+  if [ -n "$REQUESTED_PORT" ]; then
+    PORT="$REQUESTED_PORT"
+  elif [ -n "$saved_port" ]; then
+    PORT="$saved_port"
+  elif [ "$(id -u)" -eq 0 ]; then
+    status=0
+    port_in_use 80 || status=$?
+    if [ "$status" -eq 1 ]; then
+      PORT=80
+      info "running as root, binding to port 80"
+    else
+      PORT=8880
+    fi
+  else
+    # Unprivileged users can bind ports above 1024 without extra capabilities.
+    PORT=8880
+  fi
+
+  if [[ ! "$PORT" =~ ^[0-9]+$ ]] || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+    fatal "Invalid web port '${PORT}'. Choose a port from 1 to 65535 with PORT=xxxx ./install.sh"
+  fi
+
+  if port_in_use "$PORT"; then
+    # A retry must be allowed to reuse the port owned by this installation.
+    if [ "$PORT" = "$saved_port" ] && existing_nginx_running; then
+      info "TCP port ${PORT} is already used by the existing SoundTime container"
+    else
+      fatal "TCP port ${PORT} is already in use. Choose another port with PORT=xxxx ./install.sh"
+    fi
+  else
+    status=$?
+    if [ "$status" -eq 2 ]; then
+      warn "Could not check TCP port ${PORT}: install ss or netstat to detect collisions before startup"
+    fi
+  fi
+
+  # The environment takes precedence over .env in Docker Compose. Keeping both
+  # in sync also makes the selected port available to manual Compose commands.
+  export NGINX_PORT="$PORT"
+}
 
 setup_directory() {
   if [ -d "$INSTALL_DIR/.git" ]; then
@@ -165,6 +241,20 @@ generate_secret() {
 setup_env() {
   if [ -f .env ]; then
     info "Existing .env file found — keeping your configuration"
+    if ! grep -qx "NGINX_PORT=${PORT}" .env; then
+      local updated
+      updated=$(mktemp .env.port.XXXXXX)
+      if grep -q '^NGINX_PORT=' .env; then
+        sed "s/^NGINX_PORT=.*/NGINX_PORT=${PORT}/" .env > "$updated"
+      else
+        cat .env > "$updated"
+        printf '\nNGINX_PORT=%s\n' "$PORT" >> "$updated"
+      fi
+      # Write through the original file to preserve its restrictive permissions.
+      cat "$updated" > .env
+      rm -f "$updated"
+      success "NGINX_PORT=${PORT} saved in existing .env"
+    fi
     success ".env preserved"
     return
   fi
@@ -200,7 +290,7 @@ STORAGE_BACKEND=local
 AUDIO_STORAGE_PATH=/data/music
 
 # ─── Networking ───
-NGINX_PORT=8880
+NGINX_PORT=${PORT}
 P2P_ENABLED=true
 P2P_BIND_PORT=11204
 P2P_LOCAL_DISCOVERY=true
@@ -263,22 +353,61 @@ wait_for_healthy() {
 }
 
 # ── Detect accessible URL ────────────────────────────────────────
-detect_url() {
-  local port
-  port=$(grep -E '^NGINX_PORT=' .env 2>/dev/null | cut -d= -f2 || echo "8880")
-  port="${port:-8880}"
+valid_ipv4() {
+  local ip="$1" octet
+  local IFS='.'
+  [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || return 1
+  for octet in $ip; do
+    [ "$((10#$octet))" -le 255 ] || return 1
+  done
+}
 
-  # Try to detect LAN IP for easier access from other devices
-  local ip="localhost"
-  case "$(uname -s)" in
-    Linux*)
-      ip=$(hostname -I 2>/dev/null | awk '{print $1}')
-      ip="${ip:-localhost}"
-      ;;
-    Darwin*)
-      ip=$(ipconfig getifaddr en0 2>/dev/null || echo "localhost")
-      ;;
-  esac
+detect_public_address() {
+  local service candidate
+  PUBLIC_ADDRESS=""
+  PUBLIC_ADDRESS_IS_LOCAL=false
+
+  if check_command curl; then
+    for service in https://api.ipify.org https://ifconfig.me https://icanhazip.com; do
+      if candidate=$(curl -4 -fsS --max-time 5 "$service" 2>/dev/null | tr -d '[:space:]') && valid_ipv4 "$candidate"; then
+        PUBLIC_ADDRESS="$candidate"
+        return
+      fi
+    done
+  fi
+
+  # NAT or restricted outbound access can hide the public address. Fall back
+  # to the primary interface and make that limitation explicit in the output.
+  if check_command hostname; then
+    candidate=$(hostname -I 2>/dev/null | awk '{print $1}') || candidate=""
+    if valid_ipv4 "$candidate"; then
+      PUBLIC_ADDRESS="$candidate"
+      PUBLIC_ADDRESS_IS_LOCAL=true
+      return
+    fi
+  fi
+  if check_command ip; then
+    candidate=$(ip route get 1.1.1.1 2>/dev/null | awk '{print $7; exit}') || candidate=""
+    if valid_ipv4 "$candidate"; then
+      PUBLIC_ADDRESS="$candidate"
+      PUBLIC_ADDRESS_IS_LOCAL=true
+      return
+    fi
+  fi
+  if [ "$(uname -s)" = "Darwin" ] && check_command ipconfig; then
+    candidate=$(ipconfig getifaddr en0 2>/dev/null) || candidate=""
+    if valid_ipv4 "$candidate"; then
+      PUBLIC_ADDRESS="$candidate"
+      PUBLIC_ADDRESS_IS_LOCAL=true
+      return
+    fi
+  fi
+  PUBLIC_ADDRESS="127.0.0.1"
+  PUBLIC_ADDRESS_IS_LOCAL=true
+}
+
+detect_url() {
+  detect_public_address
 
   echo ""
   printf "${GREEN}${BOLD}╔══════════════════════════════════════════════════════════╗${NC}\n"
@@ -287,12 +416,14 @@ detect_url() {
   printf "${GREEN}${BOLD}║                                                          ║${NC}\n"
   printf "${GREEN}${BOLD}╚══════════════════════════════════════════════════════════╝${NC}\n"
   echo ""
-  printf "  ${BOLD}Open in your browser:${NC}\n"
-  echo ""
-  printf "    ${CYAN}➜  Local:${NC}     http://localhost:${port}\n"
-  if [ "$ip" != "localhost" ]; then
-    printf "    ${CYAN}➜  Network:${NC}   http://${ip}:${port}\n"
+  printf "  ${GREEN}${BOLD}SoundTime is ready.${NC}\n\n"
+  printf "  ${BOLD}Web address${NC}  ${CYAN}http://${PUBLIC_ADDRESS}:${PORT}/${NC}"
+  if [ "$PUBLIC_ADDRESS_IS_LOCAL" = true ]; then
+    printf " (local address — could not detect public IP)"
   fi
+  printf "\n"
+  printf "  ${BOLD}Local address${NC}  ${CYAN}http://127.0.0.1:${PORT}/${NC}\n"
+  printf "  You can change the port with ${BOLD}PORT=xxxx ./install.sh${NC}\n"
   echo ""
   printf "  ${BOLD}What's next:${NC}\n"
   printf "    1. Open the URL above and create your account\n"
@@ -321,6 +452,8 @@ main() {
   check_prerequisites
   echo ""
   setup_directory
+  echo ""
+  configure_port
   echo ""
   setup_env
   echo ""

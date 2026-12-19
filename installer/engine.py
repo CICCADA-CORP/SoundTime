@@ -29,6 +29,10 @@ MANIFEST = ".env"
 MIN_COMPOSE = (2, 24, 4)
 
 
+def _running_as_root():
+    return os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
+
+
 def defaults():
     return dict(directory=str(Path.home() / "SoundTime Server"), port=8880,
                 access="local", p2p=False, peerPort=11204, domain="localhost", musicDirectory="",
@@ -339,9 +343,14 @@ def recommend(directory=None):
             return _saved_plan(path, _unseal(override))
         if b"\nS3_ACCESS_KEY=" in _unseal(path / MANIFEST):
             raise ValueError("Restore compose.override.yaml from the original installation before continuing.")
-    for port in range(8880, 8900):
+    root = _running_as_root()
+    if root:
+        plan["access"] = "lan"
+    candidates = (80, *range(8880, 8900)) if root else range(8880, 8900)
+    host = "0.0.0.0" if plan["access"] == "lan" else "127.0.0.1"
+    for port in candidates:
         try:
-            _check_port(port, "127.0.0.1", socket.SOCK_STREAM, None, "nginx", 80)
+            _check_port(port, host, socket.SOCK_STREAM, None, "nginx", 80)
         except ValueError:
             continue
         plan["port"] = port
@@ -579,6 +588,50 @@ def _lan_host(settings):
         return platform.node() or "localhost"
 
 
+def _valid_ipv4(value):
+    if not isinstance(value, str) or not re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", value):
+        return False
+    return all(0 <= int(octet) <= 255 for octet in value.split("."))
+
+
+def _address_command(args):
+    try:
+        result = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                encoding="utf-8", errors="replace", timeout=6,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return result.stdout if result.returncode == 0 else ""
+
+
+def _interface_ipv4():
+    output = _address_command(["hostname", "-I"])
+    candidate = output.split()[0] if output.split() else ""
+    if _valid_ipv4(candidate):
+        return candidate
+    parts = _address_command(["ip", "route", "get", "1.1.1.1"]).split()
+    candidate = parts[6] if len(parts) >= 7 else ""
+    if _valid_ipv4(candidate):
+        return candidate
+    # The UDP route lookup also works on macOS and sends no packet.
+    candidate = _lan_host({"domain": "localhost"})
+    return candidate if _valid_ipv4(candidate) else "127.0.0.1"
+
+
+def _public_host(settings):
+    """Return the target's public host and whether only a local address was found."""
+    if settings["domain"] != "localhost":
+        return settings["domain"], False
+    if shutil.which("curl"):
+        for endpoint in ("https://api.ipify.org", "https://ifconfig.me", "https://icanhazip.com"):
+            output = _address_command(["curl", "-4", "-fsS", "--max-time", "5", endpoint])
+            candidate = "".join(output.split())
+            if _valid_ipv4(candidate):
+                return candidate, False
+    # Restricted outbound access or NAT can make public detection impossible.
+    return _interface_ipv4(), True
+
+
 def _result(settings, status, lan=False):
     base = f"http://127.0.0.1:{settings['port']}"
     result = {"directory": settings["directory"], "url": base + ("/" if status["setup_complete"] else "/setup"),
@@ -588,7 +641,12 @@ def _result(settings, status, lan=False):
     if settings.get("storage", {}).get("kind") == "s3":
         result["storage"] = {key: settings["storage"][key] for key in ("kind", "region", "bucket", "prefix")}
     if lan:
+        public_host, local_only = _public_host(settings)
         result["lanUrl"] = f"http://{_lan_host(settings)}:{settings['port']}/"
+        result["publicUrl"] = f"http://{public_host}:{settings['port']}/"
+        result["localUrl"] = base + "/"
+        if local_only:
+            result["publicAddressLocal"] = True
     return result
 
 
@@ -626,6 +684,8 @@ def install(settings, report):
     s = _settings(settings)
     path = Path(s["directory"])
     report("prepare", "Checking Docker, the folder and the ports.")
+    if _running_as_root() and s["port"] == 80:
+        report("prepare", "running as root, binding to port 80")
     _validate_preflight(s)
     with _lock(path):
         _prepare(path)

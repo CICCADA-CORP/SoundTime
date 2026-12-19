@@ -306,13 +306,18 @@ def _show(result):
             if result.get("tunnelError"):
                 print(result["tunnelError"])
             print(text("reconnect") + "\n  " + result["setupTunnel"])
-        url = result.get("lanUrl") or result.get("url") or result.get("setupManualUrl")
+        url = result.get("publicUrl") or result.get("lanUrl") or result.get("url") or result.get("setupManualUrl")
         if url:
-            print(text("url") + "  " + url)
+            suffix = " " + text("local_ip_fallback") if result.get("publicAddressLocal") else ""
+            print(text("url") + "  " + url + suffix)
             if url.endswith("/setup"):
                 print(text("need_setup"))
+        local_url = result.get("localUrl")
+        if local_url and local_url != url:
+            print(text("local_url") + "  " + local_url)
         if result.get("lanPending"):
             print(text("pending"))
+        print(text("port_hint"))
 
 
 def _remote_destination():

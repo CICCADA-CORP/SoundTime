@@ -407,7 +407,7 @@ class RemoteInstaller:
             login = '"' + login + '"'
         reconnect = (f"ssh -N -L 127.0.0.1:{local_port}:127.0.0.1:{port} "
                      f"-p {ssh['port']} -l {login} {ssh['host']}")
-        result.update(ssh=True, sshHost=ssh["host"], setupTunnel=reconnect, setupManualUrl=url)
+        result.update(ssh=True, sshHost=ssh["host"], setupTunnel=reconnect, setupManualUrl=url, localUrl=url)
         if ready:
             result["url"] = url
         else:
