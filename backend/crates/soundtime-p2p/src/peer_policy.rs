@@ -49,6 +49,61 @@ pub async fn get(db: &impl ConnectionTrait, id: &str) -> Result<Policy, DbErr> {
     })
 }
 
+/// Record the first incoming request without reopening a rejected one.
+/// Returns true only when a new pending request becomes visible to an admin.
+pub async fn request_catalog_access(db: &impl ConnectionTrait, id: &str) -> Result<bool, DbErr> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "INSERT INTO federation_peer_policies(node_id,requested_at,request_state)
+         SELECT $1,now(),'pending'
+         WHERE NOT EXISTS(SELECT FROM blocked_domains WHERE domain=$1)
+         ON CONFLICT(node_id) DO UPDATE SET
+           requested_at=coalesce(federation_peer_policies.requested_at,excluded.requested_at),
+           request_state=excluded.request_state
+         WHERE NOT federation_peer_policies.is_followed
+           AND NOT federation_peer_policies.is_banned
+           AND federation_peer_policies.request_state IS NULL
+           AND NOT EXISTS(SELECT FROM blocked_domains WHERE domain=$1)
+         RETURNING node_id",
+            [id.into()],
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Approve a pending request, or reverse an earlier rejection explicitly.
+/// Approval and export permission are committed in the same statement.
+pub async fn approve_catalog_request(db: &impl ConnectionTrait, id: &str) -> Result<bool, DbErr> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE federation_peer_policies SET
+           is_followed=true,source_disabled=false,request_state='approved'
+         WHERE node_id=$1 AND request_state IN ('pending','rejected')
+           AND NOT is_banned
+           AND NOT EXISTS(SELECT FROM blocked_domains WHERE domain=$1)
+         RETURNING node_id",
+            [id.into()],
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
+/// Reject catalogue export without blocking any other P2P exchange.
+pub async fn reject_catalog_request(db: &impl ConnectionTrait, id: &str) -> Result<bool, DbErr> {
+    let row = db
+        .query_one(Statement::from_sql_and_values(
+            DbBackend::Postgres,
+            "UPDATE federation_peer_policies SET is_followed=false,request_state='rejected'
+         WHERE node_id=$1 AND request_state='pending'
+         RETURNING node_id",
+            [id.into()],
+        ))
+        .await?;
+    Ok(row.is_some())
+}
+
 pub async fn follow(db: &impl ConnectionTrait, id: &str, followed: bool) -> Result<(), DbErr> {
     db.execute(Statement::from_sql_and_values(
         DbBackend::Postgres,
@@ -56,7 +111,11 @@ pub async fn follow(db: &impl ConnectionTrait, id: &str, followed: bool) -> Resu
          ON CONFLICT(node_id) DO UPDATE SET
            source_disabled=CASE WHEN excluded.is_followed THEN false
                                ELSE federation_peer_policies.is_followed OR federation_peer_policies.source_disabled END,
-           is_followed=excluded.is_followed",
+           is_followed=excluded.is_followed,
+           request_state=CASE WHEN excluded.is_followed
+                                   AND federation_peer_policies.request_state='pending'
+                              THEN 'approved'
+                              ELSE federation_peer_policies.request_state END",
         [id.into(), followed.into()],
     ))
     .await?;
@@ -80,6 +139,19 @@ pub async fn permits_export(db: &impl ConnectionTrait, id: &str) -> Result<bool,
               OR EXISTS(SELECT FROM federation_peer_policies WHERE node_id=$1 AND is_followed)) AS allowed",
         [id.into()])).await?.ok_or_else(||DbErr::Custom("missing federation export policy".into()))?;
     row.try_get("", "allowed")
+}
+
+/// Explicit-catalogue instances export only to approved peers, independently
+/// of whether the HTTP instance itself is public or private.
+pub async fn permits_catalog_export(
+    db: &impl ConnectionTrait,
+    id: &str,
+    explicit_catalog: bool,
+) -> Result<bool, DbErr> {
+    if explicit_catalog && !get(db, id).await?.followed {
+        return Ok(false);
+    }
+    permits_export(db, id).await
 }
 
 /// Only the authenticated owner of this identity supplies this value.
@@ -158,7 +230,7 @@ mod tests {
         let db = Database::connect(std::env::var("TEST_DATABASE_URL")?).await?;
         let txn = db.begin().await?;
         txn.execute_unprepared(
-            "CREATE TEMP TABLE federation_peer_policies(node_id text PRIMARY KEY, is_followed boolean DEFAULT false, is_banned boolean DEFAULT false, share_identity boolean DEFAULT false, source_disabled boolean DEFAULT false);
+            "CREATE TEMP TABLE federation_peer_policies(node_id text PRIMARY KEY, is_followed boolean DEFAULT false, is_banned boolean DEFAULT false, share_identity boolean DEFAULT false, source_disabled boolean DEFAULT false, requested_at timestamptz, request_state text);
              CREATE TEMP TABLE blocked_domains(domain text PRIMARY KEY);
              INSERT INTO blocked_domains VALUES ('blocked-by-admin')"
         ).await?;
@@ -182,6 +254,54 @@ mod tests {
         assert!(get(&txn, "private-followed").await?.followed);
         follow(&txn, "private-followed", false).await?;
         assert!(!get(&txn, "private-followed").await?.followed);
+        txn.rollback().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL for PostgreSQL"]
+    async fn catalogue_request_rejection_and_approval_control_export() -> anyhow::Result<()> {
+        let db = Database::connect(std::env::var("TEST_DATABASE_URL")?).await?;
+        let txn = db.begin().await?;
+        txn.execute_unprepared(
+            "CREATE TEMP TABLE federation_peer_policies(
+                node_id text PRIMARY KEY,is_followed boolean NOT NULL DEFAULT false,
+                is_banned boolean NOT NULL DEFAULT false,source_disabled boolean NOT NULL DEFAULT false,
+                requested_at timestamptz,request_state text);
+             CREATE TEMP TABLE blocked_domains(domain text PRIMARY KEY);
+             CREATE TEMP TABLE instance_settings(key text PRIMARY KEY,value text);
+             INSERT INTO blocked_domains VALUES('blocked')",
+        )
+        .await?;
+
+        assert!(request_catalog_access(&txn, "requester").await?);
+        assert!(!request_catalog_access(&txn, "requester").await?);
+        assert!(!request_catalog_access(&txn, "blocked").await?);
+        assert!(!permits_catalog_export(&txn, "requester", true).await?);
+
+        assert!(reject_catalog_request(&txn, "requester").await?);
+        let rejected = get(&txn, "requester").await?;
+        assert!(!rejected.followed);
+        assert!(!rejected.banned);
+        assert!(!permits_catalog_export(&txn, "requester", true).await?);
+        assert!(!request_catalog_access(&txn, "requester").await?);
+
+        assert!(approve_catalog_request(&txn, "requester").await?);
+        let approved = get(&txn, "requester").await?;
+        assert!(approved.followed);
+        assert!(!approved.banned);
+        assert!(permits_catalog_export(&txn, "requester", true).await?);
+        let state: String = txn
+            .query_one(Statement::from_sql_and_values(
+                DbBackend::Postgres,
+                "SELECT request_state FROM federation_peer_policies WHERE node_id=$1",
+                ["requester".into()],
+            ))
+            .await?
+            .expect("approved request")
+            .try_get("", "request_state")?;
+        assert_eq!(state, "approved");
+
         txn.rollback().await?;
         Ok(())
     }

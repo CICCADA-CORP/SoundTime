@@ -54,6 +54,7 @@ mod m20261119_000006_recording_tags;
 mod m20261119_000007_direct_search_page;
 mod m20261119_000008_create_api_tokens;
 mod m20261119_000009_peer_modes;
+mod m20261119_000010_peer_requests;
 
 pub struct Migrator;
 
@@ -129,6 +130,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261119_000007_direct_search_page::Migration),
             Box::new(m20261119_000008_create_api_tokens::Migration),
             Box::new(m20261119_000009_peer_modes::Migration),
+            Box::new(m20261119_000010_peer_requests::Migration),
         ]
     }
 }

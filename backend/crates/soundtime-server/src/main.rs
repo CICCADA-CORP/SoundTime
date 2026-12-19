@@ -667,6 +667,15 @@ async fn main() {
                     "/p2p/peers",
                     get(api::p2p::list_peers).post(api::p2p::add_peer),
                 )
+                .route("/p2p/peer-requests", get(api::p2p::list_peer_requests))
+                .route(
+                    "/p2p/peer-requests/{node_id}/approve",
+                    post(api::p2p::approve_peer_request),
+                )
+                .route(
+                    "/p2p/peer-requests/{node_id}/reject",
+                    post(api::p2p::reject_peer_request),
+                )
                 .route(
                     "/p2p/peers/{node_id}",
                     axum::routing::delete(api::p2p::remove_peer),

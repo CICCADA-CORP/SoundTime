@@ -5,7 +5,9 @@ use axum::{
     http::StatusCode,
     Extension, Json,
 };
-use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, PaginatorTrait, QueryFilter, Set};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, FromQueryResult, PaginatorTrait, QueryFilter, Set,
+};
 use serde::{Deserialize, Serialize};
 use soundtime_db::entities::remote_track;
 use soundtime_db::AppState;
@@ -208,6 +210,112 @@ pub async fn list_peers(
             })
             .collect(),
     ))
+}
+
+#[derive(Serialize, FromQueryResult)]
+pub struct PeerRequest {
+    pub node_id: String,
+    pub name: Option<String>,
+    pub requested_at: chrono::DateTime<chrono::FixedOffset>,
+    pub is_online: bool,
+}
+
+/// GET /api/admin/p2p/peer-requests — pending incoming catalogue requests.
+pub async fn list_peer_requests(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<PeerRequest>>, StatusCode> {
+    if !get_p2p_node(&state).is_some_and(|node| node.explicit_catalog()) {
+        return Ok(Json(vec![]));
+    }
+    PeerRequest::find_by_statement(sea_orm::Statement::from_string(
+        sea_orm::DbBackend::Postgres,
+        "SELECT p.node_id,peer.name,p.requested_at,coalesce(peer.is_online,false) AS is_online
+         FROM federation_peer_policies p
+         LEFT JOIN p2p_peers peer ON peer.node_id=p.node_id
+         WHERE p.request_state='pending' AND NOT p.is_followed AND NOT p.is_banned
+           AND NOT EXISTS(SELECT FROM blocked_domains b WHERE b.domain=p.node_id)
+         ORDER BY p.requested_at,p.node_id",
+    ))
+    .all(&state.db)
+    .await
+    .map(Json)
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+}
+
+fn explicit_request_node(
+    state: &AppState,
+) -> Result<Arc<P2pNode>, (StatusCode, Json<MessageResponse>)> {
+    get_p2p_node(state)
+        .filter(|node| node.explicit_catalog())
+        .ok_or_else(|| {
+            (
+                StatusCode::CONFLICT,
+                Json(MessageResponse {
+                    message: "Explicit catalogue mode is disabled".into(),
+                }),
+            )
+        })
+}
+
+fn no_pending_request() -> (StatusCode, Json<MessageResponse>) {
+    (
+        StatusCode::NOT_FOUND,
+        Json(MessageResponse {
+            message: "No pending catalogue request for this peer".into(),
+        }),
+    )
+}
+
+/// POST /api/admin/p2p/peer-requests/{node_id}/approve
+pub async fn approve_peer_request(
+    State(state): State<Arc<AppState>>,
+    Path(peer_node_id): Path<String>,
+) -> Result<Json<MessageResponse>, (StatusCode, Json<MessageResponse>)> {
+    let node = explicit_request_node(&state)?;
+    let id = peer_node_id.parse().map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(MessageResponse {
+                message: "Invalid node ID".into(),
+            }),
+        )
+    })?;
+    if !node
+        .approve_catalog_request(id)
+        .await
+        .map_err(peer_policy_error)?
+    {
+        return Err(no_pending_request());
+    }
+    Ok(Json(MessageResponse {
+        message: format!("Catalogue request from {peer_node_id} approved"),
+    }))
+}
+
+/// POST /api/admin/p2p/peer-requests/{node_id}/reject
+pub async fn reject_peer_request(
+    State(state): State<Arc<AppState>>,
+    Path(peer_node_id): Path<String>,
+) -> Result<Json<MessageResponse>, (StatusCode, Json<MessageResponse>)> {
+    let node = explicit_request_node(&state)?;
+    let id = peer_node_id.parse().map_err(|_| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(MessageResponse {
+                message: "Invalid node ID".into(),
+            }),
+        )
+    })?;
+    if !node
+        .reject_catalog_request(id)
+        .await
+        .map_err(peer_policy_error)?
+    {
+        return Err(no_pending_request());
+    }
+    Ok(Json(MessageResponse {
+        message: format!("Catalogue request from {peer_node_id} rejected; peer remains reachable"),
+    }))
 }
 
 /// POST /api/admin/p2p/peers — add a peer by NodeId (admin only)

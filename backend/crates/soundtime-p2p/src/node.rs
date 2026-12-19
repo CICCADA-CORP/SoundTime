@@ -1365,6 +1365,42 @@ impl P2pNode {
         Ok(())
     }
 
+    /// Approve an incoming catalogue request and start exporting when possible.
+    /// The database transition happens before the asynchronous network work.
+    pub async fn approve_catalog_request(
+        self: &Arc<Self>,
+        id: EndpointId,
+    ) -> Result<bool, P2pError> {
+        let peer = id.to_string();
+        if !crate::peer_policy::approve_catalog_request(&self.db, &peer).await? {
+            return Ok(false);
+        }
+        self.subscribers.write().await.insert(id);
+        let node = Arc::clone(self);
+        tokio::spawn(async move {
+            node.announce_all_tracks_to_peer(id).await;
+        });
+        Ok(true)
+    }
+
+    /// Refuse catalogue export without imposing a total peer ban.
+    pub async fn reject_catalog_request(&self, id: EndpointId) -> Result<bool, P2pError> {
+        let peer = id.to_string();
+        if !crate::peer_policy::reject_catalog_request(&self.db, &peer).await? {
+            return Ok(false);
+        }
+        self.subscribers.write().await.remove(&id);
+        soundtime_db::media_access::revoke_peer(&peer);
+        Ok(true)
+    }
+
+    async fn record_catalog_request(&self, peer_id: &str) -> Result<(), P2pError> {
+        if crate::peer_policy::request_catalog_access(&self.db, peer_id).await? {
+            info!(%peer_id, "peer requested catalog access");
+        }
+        Ok(())
+    }
+
     /// Returns whether this change could also be signalled to the peer immediately.
     pub async fn update_subscription(
         &self,
@@ -1735,13 +1771,17 @@ impl P2pNode {
         for attempt in 0..max_retries {
             if self.explicit_catalog() {
                 let id = node_id.to_string();
-                if crate::peer_policy::get(&self.db, &id).await?.banned {
+                let policy = crate::peer_policy::get(&self.db, &id).await?;
+                if policy.banned {
                     return Err(P2pError::PeerBlocked(id));
                 }
                 if catalog && !self.subscribers.read().await.contains(&node_id) {
                     return Ok(());
                 }
-                if catalog && !crate::peer_policy::permits_export(&self.db, &id).await? {
+                if catalog
+                    && (!policy.followed
+                        || !crate::peer_policy::permits_export(&self.db, &id).await?)
+                {
                     return Ok(());
                 }
             }
@@ -3259,6 +3299,12 @@ impl P2pNode {
                 } else {
                     self.catalogs.capability(remote, false).await;
                     crate::peer_policy::record_consent(&self.db, peer_id, false).await?;
+                    if self.explicit_catalog() {
+                        let policy = crate::peer_policy::get(&self.db, peer_id).await?;
+                        if !policy.banned && !policy.followed {
+                            self.record_catalog_request(peer_id).await?;
+                        }
+                    }
                     P2pMessage::Pong {
                         node_id: node_id.to_string(),
                         track_count,
@@ -3412,11 +3458,15 @@ impl P2pNode {
                 let _ = send.finish();
             }
             P2pMessage::RequestCatalog => {
-                if self.explicit_catalog()
-                    && !crate::peer_policy::permits_export(&self.db, peer_id).await?
-                {
-                    let _ = send.finish();
-                    return Ok(());
+                if self.explicit_catalog() {
+                    let policy = crate::peer_policy::get(&self.db, peer_id).await?;
+                    if !policy.banned && !policy.followed {
+                        self.record_catalog_request(peer_id).await?;
+                    }
+                    if !crate::peer_policy::permits_catalog_export(&self.db, peer_id, true).await? {
+                        let _ = send.finish();
+                        return Ok(());
+                    }
                 }
                 if let Ok(id) = peer_id.parse::<EndpointId>() {
                     self.subscribers.write().await.insert(id);

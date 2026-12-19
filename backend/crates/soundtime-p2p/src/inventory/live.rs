@@ -174,7 +174,12 @@ impl P2pNode {
                 .context("catalogue server at capacity")?;
             tokio::time::timeout(RPC_TIMEOUT, async {
                 ensure!(
-                    crate::peer_policy::permits_export(&self.db, &peer.to_string()).await?,
+                    crate::peer_policy::permits_catalog_export(
+                        &self.db,
+                        &peer.to_string(),
+                        self.explicit_catalog(),
+                    )
+                    .await?,
                     "catalogue reader blocked"
                 );
                 let request: Request = serde_json::from_slice(&recv.read_to_end(512).await?)?;
@@ -187,7 +192,12 @@ impl P2pNode {
                     "catalogue response exceeds frame bound"
                 );
                 ensure!(
-                    crate::peer_policy::permits_export(&self.db, &peer.to_string()).await?,
+                    crate::peer_policy::permits_catalog_export(
+                        &self.db,
+                        &peer.to_string(),
+                        self.explicit_catalog(),
+                    )
+                    .await?,
                     "catalogue reader blocked"
                 );
                 if subscribing {
