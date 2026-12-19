@@ -184,7 +184,7 @@ The directory sees each caller's IP address. Only registrations include the call
 
 ### Read the public SoundTime listing
 
-In explicit catalogue mode, the instance periodically reads `GET /api/nodes` on the configured SoundTime listing service. It samples up to eight online, P2P-enabled nodes with valid NodeIds and authenticates each candidate over iroh. It uses the normal signed-in administrator controls for catalogue subscriptions. Reading the listing transmits no registration or NodeId to the listing service. Publishing your own domain still requires enabling the separate public listing setting. The setting `P2P_LISTING_DISCOVERY` controls reading. The public lookup default follows `P2P_PUBLIC_DISCOVERY`. [SoundTime Listing API](https://github.com/CICCADA-CORP/SoundTime-Listing/blob/main/server.js)
+In explicit catalogue mode, the instance periodically reads `GET /api/nodes` on the configured SoundTime listing service. It samples up to eight online, P2P-enabled nodes with valid NodeIds and authenticates each candidate over iroh. It uses the normal signed-in administrator controls for catalogue subscriptions. Reading the listing transmits no registration or NodeId to the listing service. Publishing your own domain still requires enabling the separate public listing setting. The setting `P2P_LISTING_DISCOVERY` controls reading. The public lookup default follows `P2P_PUBLIC_DISCOVERY`. [SoundTime Listing API](https://github.com/CICCADA-CORP/SoundTime-Listing)
 
 ### 3. Local Swarm Discovery (mDNS)
 

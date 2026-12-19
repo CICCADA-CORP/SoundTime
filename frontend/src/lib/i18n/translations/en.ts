@@ -534,7 +534,7 @@ export default {
   "admin.settings.listingDomainWarning": "The listing domain is not configured or is set to localhost. The listing server cannot reach your instance. Enter your public domain (e.g. music.example.com) or set the SOUNDTIME_DOMAIN environment variable.",
   "admin.settings.listingDomainPlaceholder": "music.example.com or 1.2.3.4:8880",
   "admin.settings.listingUrl": "Listing Server URL",
-  "admin.settings.listingUrlDesc": "URL of the listing server to register on. Anyone can host their own listing server. Default: https://soundtime-listing-production.up.railway.app",
+  "admin.settings.listingUrlDesc": "URL of the listing server to register on. Anyone can host their own listing server. Default: https://list.soundtime.app",
   "admin.settings.listingStatusOk": "This instance is listed and visible on the public directory.",
   "admin.settings.listingStatusError": "Listing failed",
   "admin.settings.listingStatusUnknown": "No heartbeat sent yet. Click the button below to register.",

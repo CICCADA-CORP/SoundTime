@@ -534,7 +534,7 @@ export default {
   "admin.settings.listingDomainWarning": "Le domaine du listing n'est pas configuré ou est défini sur localhost. Le serveur d'annuaire ne peut pas joindre votre instance. Entrez votre domaine public (ex: music.example.com) ou définissez la variable d'environnement SOUNDTIME_DOMAIN.",
   "admin.settings.listingDomainPlaceholder": "music.example.com ou 1.2.3.4:8880",
   "admin.settings.listingUrl": "URL du serveur d'annuaire",
-  "admin.settings.listingUrlDesc": "URL du serveur d'annuaire sur lequel s'inscrire. N'importe qui peut héberger son propre serveur d'annuaire. Par défaut : https://soundtime-listing-production.up.railway.app",
+  "admin.settings.listingUrlDesc": "URL du serveur d'annuaire sur lequel s'inscrire. N'importe qui peut héberger son propre serveur d'annuaire. Par défaut : https://list.soundtime.app",
   "admin.settings.listingStatusOk": "Cette instance est référencée et visible dans l'annuaire public.",
   "admin.settings.listingStatusError": "Échec du référencement",
   "admin.settings.listingStatusUnknown": "Aucun heartbeat envoyé. Cliquez sur le bouton ci-dessous pour vous inscrire.",

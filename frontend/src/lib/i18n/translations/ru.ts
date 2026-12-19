@@ -524,7 +524,7 @@ export default {
   "admin.settings.listingDomainWarning": "Домен listing не настроен или установлен на localhost. Сервер каталога не может связаться с вашим экземпляром. Введите ваш публичный домен (напр. music.example.com) или задайте переменную окружения SOUNDTIME_DOMAIN.",
   "admin.settings.listingDomainPlaceholder": "music.example.com или 1.2.3.4:8880",
   "admin.settings.listingUrl": "URL сервера каталога",
-  "admin.settings.listingUrlDesc": "URL сервера каталога для регистрации. Любой может разместить свой собственный сервер каталога. По умолчанию: https://soundtime-listing-production.up.railway.app",
+  "admin.settings.listingUrlDesc": "URL сервера каталога для регистрации. Любой может разместить свой собственный сервер каталога. По умолчанию: https://list.soundtime.app",
   "admin.settings.listingStatusOk": "Этот экземпляр зарегистрирован и виден в публичном каталоге.",
   "admin.settings.listingStatusError": "Ошибка регистрации",
   "admin.settings.listingStatusUnknown": "Heartbeat ещё не отправлен. Нажмите кнопку ниже для регистрации.",
