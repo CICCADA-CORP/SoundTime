@@ -2715,12 +2715,18 @@ impl P2pNode {
                                 let _permit = permit; // held for the duration
                                 match incoming.await {
                                     Ok(conn) => {
+                                        let peer_id = conn.remote_id().to_string();
                                         if let Err(e) = node.handle_connection(conn).await {
-                                            warn!("error handling connection: {e}");
+                                            warn!(%peer_id, "error handling connection: {e}");
+                                            node.registry.failed_since(&peer_id, chrono::Utc::now(), false).await;
                                         }
                                     }
                                     Err(e) => {
-                                        warn!("error accepting connection: {e}");
+                                        if e.to_string().contains("authentication failed") {
+                                            debug!("transient QUIC authentication failure while accepting connection: {e}");
+                                        } else {
+                                            warn!("error accepting connection: {e}");
+                                        }
                                     }
                                 }
                             });
