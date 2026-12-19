@@ -21,6 +21,7 @@
     KnownInstance,
     P2pStatus,
     P2pPeer,
+    P2pPeerRequest,
     NetworkGraph as NetworkGraphData,
     User,
     MetadataStatus,
@@ -75,6 +76,7 @@
   let networkGraphData = $state<NetworkGraphData>({ nodes: [], links: [] });
   let addPeerInput = $state("");
   let followNewPeer = $state(true);
+  let p2pPeerRequests = $state<P2pPeerRequest[]>([]);
   let changingPeer = $state(false);
   let peerNotice = $state("");
   let p2pLogs = $state<P2pLogEntry[]>([]);
@@ -312,6 +314,9 @@
         case "p2p-status":
           p2pStatus = await api.get<P2pStatus>("/p2p/status");
           p2pPeers = await api.get<P2pPeer[]>("/admin/p2p/peers");
+          p2pPeerRequests = p2pStatus.explicit_catalog
+            ? await api.get<P2pPeerRequest[]>("/admin/p2p/peer-requests")
+            : [];
           break;
         case "network-graph":
           networkGraphData = await api.get<NetworkGraphData>("/admin/p2p/network-graph");
@@ -398,8 +403,10 @@
 
   let savingRegistration = $state(false);
   let savingWebradios = $state(false);
+  let savingCatalogSharing = $state(false);
   const registrationEnabled = $derived((settings.find(setting => setting.key === "open_registrations")?.value ?? "true") === "true");
   const privateInstance = $derived(settings.find(setting => setting.key === "instance_private")?.value === "true");
+  const catalogApprovalRequired = $derived(settings.find(setting => setting.key === "p2p_explicit_catalog")?.value === "true");
 
   async function updateSetting(key: string, value: string) {
     try {
@@ -416,7 +423,7 @@
     }
   }
 
-  async function changePeer(action: () => Promise<{ message?: string }>) {
+  async function changePeer(action: () => Promise<{ message?: string }>, refreshRequests = false) {
     if (changingPeer) return;
     changingPeer = true;
     error = null;
@@ -430,7 +437,14 @@
     // Follow state is committed before a remote acknowledgement; even a failed
     // notification may have changed the effective local subscription.
     try {
-      p2pPeers = await api.get<P2pPeer[]>("/admin/p2p/peers");
+      if (refreshRequests) {
+        [p2pPeers, p2pPeerRequests] = await Promise.all([
+          api.get<P2pPeer[]>("/admin/p2p/peers"),
+          api.get<P2pPeerRequest[]>("/admin/p2p/peer-requests"),
+        ]);
+      } else {
+        p2pPeers = await api.get<P2pPeer[]>("/admin/p2p/peers");
+      }
     } catch (cause) {
       error ||= cause instanceof Error ? cause.message : String(cause);
     } finally { changingPeer = false; }
@@ -1578,6 +1592,28 @@
               }} />
           </label>
         </div>
+
+        <!-- Catalogue sharing -->
+        <div class="admin-panel mb-4">
+          <label class="flex items-center justify-between gap-4">
+            <span>
+              <strong class="block text-sm font-semibold">{t("admin.settings.catalogSharing")}</strong>
+              <span class="mt-1 block text-xs text-muted-foreground">{t("admin.settings.catalogSharingDesc")}</span>
+            </span>
+            <input type="checkbox" role="switch" class="size-5 shrink-0 accent-primary"
+              aria-label={t("admin.settings.catalogSharing")}
+              disabled={savingCatalogSharing} checked={catalogApprovalRequired}
+              onchange={async event => {
+                const enabled = event.currentTarget.checked;
+                event.currentTarget.checked = !enabled;
+                savingCatalogSharing = true;
+                try { await updateSetting("p2p_explicit_catalog", String(enabled)); }
+                finally { savingCatalogSharing = false; }
+              }} />
+          </label>
+          <p class="mt-3 text-xs text-amber-400">{t("admin.settings.p2pRestartRequired")}</p>
+        </div>
+
         <!-- Private Instance Toggle -->
         <div class="admin-panel mb-4">
           <div class="flex items-center justify-between">
@@ -1775,7 +1811,7 @@
         </div>
 
         <div class="bg-[hsl(var(--card))] rounded-lg divide-y divide-[hsl(var(--border))]">
-          {#each settings.filter(setting => setting.key !== "open_registrations" && setting.key !== "webradios_enabled") as setting (setting.key)}
+          {#each settings.filter(setting => !["open_registrations", "webradios_enabled", "p2p_explicit_catalog"].includes(setting.key)) as setting (setting.key)}
             <div class="p-4 flex items-center justify-between gap-4">
               <div class="min-w-0">
                 <p class="font-mono text-sm">{setting.key}</p>
@@ -2012,6 +2048,45 @@
             {#if peerNotice}<p role="status" class="mt-3 text-xs text-muted-foreground">{peerNotice}</p>{/if}
           </div>
 
+          <!-- Incoming catalogue requests -->
+          {#if p2pStatus?.explicit_catalog}
+            <div class="admin-panel">
+              <h3 class="text-sm font-medium">{t("admin.p2p.peerRequests")}</h3>
+              <p class="mt-1 text-xs text-muted-foreground">{t("admin.p2p.peerRequestsDesc")}</p>
+              {#if p2pPeerRequests.length > 0}
+                <ul class="mt-4 divide-y divide-[hsl(var(--border))]">
+                  {#each p2pPeerRequests as request (request.node_id)}
+                    <li class="flex flex-col gap-3 py-3 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between">
+                      <div class="min-w-0">
+                        <p class="truncate text-sm font-medium">{request.name || request.node_id}</p>
+                        <p class="truncate font-mono text-xs text-muted-foreground">{request.node_id}</p>
+                        <p class="mt-1 text-xs text-muted-foreground">
+                          {new Date(request.requested_at).toLocaleString()} · {request.is_online ? t("admin.remote.online") : t("admin.remote.offline")}
+                        </p>
+                      </div>
+                      <div class="flex shrink-0 gap-2">
+                        <button type="button" disabled={changingPeer}
+                          class="rounded bg-[hsl(var(--primary))] px-3 py-1.5 text-xs font-medium text-[hsl(var(--primary-foreground))] hover:opacity-90 disabled:opacity-50"
+                          aria-label={t("admin.p2p.approveRequest") + " · " + (request.name || request.node_id)}
+                          onclick={() => changePeer(() => api.post(`/admin/p2p/peer-requests/${encodeURIComponent(request.node_id)}/approve`, {}), true)}>
+                          {t("admin.p2p.approveRequest")}
+                        </button>
+                        <button type="button" disabled={changingPeer}
+                          class="rounded border border-[hsl(var(--border))] px-3 py-1.5 text-xs font-medium text-destructive hover:bg-[hsl(var(--secondary))] disabled:opacity-50"
+                          aria-label={t("admin.p2p.rejectRequest") + " · " + (request.name || request.node_id)}
+                          onclick={() => changePeer(() => api.post(`/admin/p2p/peer-requests/${encodeURIComponent(request.node_id)}/reject`, {}), true)}>
+                          {t("admin.p2p.rejectRequest")}
+                        </button>
+                      </div>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <p class="mt-4 text-sm text-muted-foreground">{t("admin.p2p.noPeerRequests")}</p>
+              {/if}
+            </div>
+          {/if}
+
           <!-- Peer List -->
           {#if p2pPeers.length > 0}
             <div class="bg-[hsl(var(--card))] rounded-lg overflow-x-auto">
@@ -2028,8 +2103,20 @@
                 <tbody>
                   {#each p2pPeers as peer (peer.node_id)}
                     <tr class="border-b border-[hsl(var(--border))] last:border-b-0">
-                      <td class="p-3 font-mono text-xs truncate max-w-[300px]">
-                        {peer.name ? `${peer.name} (${peer.node_id.slice(0, 12)}…)` : peer.node_id}
+                      <td class="max-w-[300px] p-3 font-mono text-xs">
+                        <p class="truncate">{peer.name ? `${peer.name} (${peer.node_id.slice(0, 12)}…)` : peer.node_id}</p>
+                        <span class="mt-2 inline-block rounded-full bg-[hsl(var(--secondary))] px-2 py-0.5 font-sans text-[11px] text-muted-foreground">
+                          {peer.explicit_catalog == null
+                            ? t("admin.p2p.catalogUnknown")
+                            : peer.explicit_catalog
+                              ? t("admin.p2p.catalogExplicit")
+                              : t("admin.p2p.catalogAutomatic")}
+                        </span>
+                        {#if peer.explicit_catalog === true && peer.catalog_followed !== true && p2pStatus?.node_id}
+                          <p class="mt-2 break-words font-sans text-[11px] text-muted-foreground">
+                            {t("admin.p2p.remoteApprovalHint", { nodeId: p2pStatus.node_id })}
+                          </p>
+                        {/if}
                       </td>
                       <td class="p-3 text-center font-mono text-xs text-[hsl(var(--muted-foreground))]">
                         {peer.version ?? '—'}

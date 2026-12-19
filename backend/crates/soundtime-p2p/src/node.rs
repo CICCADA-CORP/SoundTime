@@ -180,6 +180,10 @@ pub enum P2pMessage {
         follows_recipient: bool,
         #[serde(default)]
         versioned_catalog: bool,
+        /// Whether the sender requires approval before exporting its catalogue.
+        /// Missing on older peers, whose mode remains unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit_catalog: Option<bool>,
     },
     StopCatalog,
     CatalogChanged,
@@ -192,6 +196,10 @@ pub enum P2pMessage {
         /// Software version of the peer (e.g. "0.1.42")
         #[serde(default)]
         version: Option<String>,
+        /// Whether the sender requires approval before exporting its catalogue.
+        /// Missing on older peers, whose mode remains unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        explicit_catalog: Option<bool>,
     },
     /// Peer exchange — share list of known peer EndpointIds for network discovery
     PeerExchange {
@@ -338,6 +346,12 @@ impl Default for P2pConfig {
 impl P2pConfig {
     /// Build config from environment variables.
     pub fn from_env() -> Self {
+        Self::from_env_with_catalog_setting(None)
+    }
+
+    /// Build the boot configuration, preferring the persisted catalogue mode.
+    /// An absent or empty setting retains the environment fallback.
+    pub fn from_env_with_catalog_setting(catalog_setting: Option<&str>) -> Self {
         let blobs_dir = std::env::var("P2P_BLOBS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("data/p2p/blobs"));
@@ -354,8 +368,11 @@ impl P2pConfig {
         let enable_local_discovery = std::env::var("P2P_LOCAL_DISCOVERY")
             .unwrap_or_else(|_| "true".to_string())
             .eq_ignore_ascii_case("true");
-        let explicit_catalog =
-            std::env::var("P2P_EXPLICIT_CATALOG").is_ok_and(|v| v.eq_ignore_ascii_case("true"));
+        let explicit_catalog = catalog_setting
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| std::env::var("P2P_EXPLICIT_CATALOG").ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         let flag = |name, fallback| {
             std::env::var(name)
                 .ok()
@@ -1357,6 +1374,42 @@ impl P2pNode {
         Ok(())
     }
 
+    /// Approve an incoming catalogue request and start exporting when possible.
+    /// The database transition happens before the asynchronous network work.
+    pub async fn approve_catalog_request(
+        self: &Arc<Self>,
+        id: EndpointId,
+    ) -> Result<bool, P2pError> {
+        let peer = id.to_string();
+        if !crate::peer_policy::approve_catalog_request(&self.db, &peer).await? {
+            return Ok(false);
+        }
+        self.subscribers.write().await.insert(id);
+        let node = Arc::clone(self);
+        tokio::spawn(async move {
+            node.announce_all_tracks_to_peer(id).await;
+        });
+        Ok(true)
+    }
+
+    /// Refuse catalogue export without imposing a total peer ban.
+    pub async fn reject_catalog_request(&self, id: EndpointId) -> Result<bool, P2pError> {
+        let peer = id.to_string();
+        if !crate::peer_policy::reject_catalog_request(&self.db, &peer).await? {
+            return Ok(false);
+        }
+        self.subscribers.write().await.remove(&id);
+        soundtime_db::media_access::revoke_peer(&peer);
+        Ok(true)
+    }
+
+    async fn record_catalog_request(&self, peer_id: &str) -> Result<(), P2pError> {
+        if crate::peer_policy::request_catalog_access(&self.db, peer_id).await? {
+            info!(%peer_id, "peer requested catalog access");
+        }
+        Ok(())
+    }
+
     /// Returns whether this change could also be signalled to the peer immediately.
     pub async fn update_subscription(
         &self,
@@ -1483,11 +1536,18 @@ impl P2pNode {
                 node_id,
                 track_count,
                 version,
+                explicit_catalog,
             } = &reply
             {
                 if node_id == &source {
                     registry
-                        .upsert_peer_versioned(&source, None, *track_count, version.clone())
+                        .upsert_peer_observed(
+                            &source,
+                            None,
+                            *track_count,
+                            version.clone(),
+                            *explicit_catalog,
+                        )
                         .await;
                 }
             }
@@ -1542,6 +1602,7 @@ impl P2pNode {
                 share_identity,
                 follows_recipient,
                 versioned_catalog,
+                explicit_catalog,
             } if matches!(probe, P2pMessage::Presence { .. })
                 && node_id == peer_addr.id.to_string() =>
             {
@@ -1556,6 +1617,7 @@ impl P2pNode {
                     node_id,
                     track_count,
                     version,
+                    explicit_catalog,
                 }
             }
             msg @ P2pMessage::Pong { .. } if matches!(probe, P2pMessage::Ping) => msg,
@@ -1718,13 +1780,17 @@ impl P2pNode {
         for attempt in 0..max_retries {
             if self.explicit_catalog() {
                 let id = node_id.to_string();
-                if crate::peer_policy::get(&self.db, &id).await?.banned {
+                let policy = crate::peer_policy::get(&self.db, &id).await?;
+                if policy.banned {
                     return Err(P2pError::PeerBlocked(id));
                 }
                 if catalog && !self.subscribers.read().await.contains(&node_id) {
                     return Ok(());
                 }
-                if catalog && !crate::peer_policy::permits_export(&self.db, &id).await? {
+                if catalog
+                    && (!policy.followed
+                        || !crate::peer_policy::permits_export(&self.db, &id).await?)
+                {
                     return Ok(());
                 }
             }
@@ -3237,14 +3303,22 @@ impl P2pNode {
                         share_identity: self._config.share_identity,
                         follows_recipient: ours.followed,
                         versioned_catalog: self.versioned_catalog(),
+                        explicit_catalog: Some(self.explicit_catalog()),
                     }
                 } else {
                     self.catalogs.capability(remote, false).await;
                     crate::peer_policy::record_consent(&self.db, peer_id, false).await?;
+                    if self.explicit_catalog() {
+                        let policy = crate::peer_policy::get(&self.db, peer_id).await?;
+                        if !policy.banned && !policy.followed {
+                            self.record_catalog_request(peer_id).await?;
+                        }
+                    }
                     P2pMessage::Pong {
                         node_id: node_id.to_string(),
                         track_count,
                         version: Some(crate::build_version().to_string()),
+                        explicit_catalog: Some(self.explicit_catalog()),
                     }
                 };
                 let pong_bytes = serde_json::to_vec(&pong)?;
@@ -3393,11 +3467,15 @@ impl P2pNode {
                 let _ = send.finish();
             }
             P2pMessage::RequestCatalog => {
-                if self.explicit_catalog()
-                    && !crate::peer_policy::permits_export(&self.db, peer_id).await?
-                {
-                    let _ = send.finish();
-                    return Ok(());
+                if self.explicit_catalog() {
+                    let policy = crate::peer_policy::get(&self.db, peer_id).await?;
+                    if !policy.banned && !policy.followed {
+                        self.record_catalog_request(peer_id).await?;
+                    }
+                    if !crate::peer_policy::permits_catalog_export(&self.db, peer_id, true).await? {
+                        let _ = send.finish();
+                        return Ok(());
+                    }
                 }
                 if let Ok(id) = peer_id.parse::<EndpointId>() {
                     self.subscribers.write().await.insert(id);
@@ -3763,6 +3841,7 @@ mod tests {
             node_id: "abc123".to_string(),
             track_count: 42,
             version: Some("0.1.5".to_string()),
+            explicit_catalog: Some(true),
         };
         let bytes = serde_json::to_vec(&msg).unwrap();
         let decoded: P2pMessage = serde_json::from_slice(&bytes).unwrap();
@@ -3771,13 +3850,41 @@ mod tests {
                 node_id,
                 track_count,
                 version,
+                explicit_catalog,
             } => {
                 assert_eq!(node_id, "abc123");
                 assert_eq!(track_count, 42);
                 assert_eq!(version, Some("0.1.5".to_string()));
+                assert_eq!(explicit_catalog, Some(true));
             }
             _ => panic!("expected Pong"),
         }
+    }
+
+    #[test]
+    fn legacy_presence_replies_leave_catalogue_mode_unknown() {
+        let presence: P2pMessage = serde_json::from_str(
+            r#"{"PresenceReply":{"node_id":"peer","track_count":3,"version":null,"share_identity":false,"follows_recipient":false}}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            presence,
+            P2pMessage::PresenceReply {
+                explicit_catalog: None,
+                ..
+            }
+        ));
+
+        let pong: P2pMessage =
+            serde_json::from_str(r#"{"Pong":{"node_id":"peer","track_count":3,"version":null}}"#)
+                .unwrap();
+        assert!(matches!(
+            pong,
+            P2pMessage::Pong {
+                explicit_catalog: None,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -4454,6 +4561,16 @@ mod tests {
         assert!(cfg.seed_peers.is_empty());
         assert_eq!(cfg.audio_storage_path, PathBuf::from("data/music"));
         assert!(cfg.metadata_storage_path.is_none());
+    }
+
+    #[test]
+    fn test_config_catalog_setting_overrides_environment() {
+        std::env::set_var("P2P_EXPLICIT_CATALOG", "true");
+        let cfg = P2pConfig::from_env_with_catalog_setting(Some("false"));
+        assert!(!cfg.explicit_catalog);
+        let cfg = P2pConfig::from_env_with_catalog_setting(Some("true"));
+        assert!(cfg.explicit_catalog);
+        std::env::remove_var("P2P_EXPLICIT_CATALOG");
     }
 
     #[test]

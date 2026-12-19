@@ -9,6 +9,8 @@ pub struct Model {
     pub is_banned: bool,
     pub share_identity: bool,
     pub applied_cursor: i64,
+    pub requested_at: Option<DateTimeWithTimeZone>,
+    pub request_state: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

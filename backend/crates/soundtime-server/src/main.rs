@@ -65,6 +65,24 @@ fn production_signing_secret_rejects_empty_and_documented_values() {
     ));
 }
 
+/// Resolve the P2P boot configuration after migrations have made settings available.
+async fn load_p2p_config(db: &impl sea_orm::ConnectionTrait) -> soundtime_p2p::P2pConfig {
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+    use soundtime_db::entities::instance_setting;
+
+    let stored = instance_setting::Entity::find()
+        .filter(instance_setting::Column::Key.eq("p2p_explicit_catalog"))
+        .one(db)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "failed to read P2P catalogue setting; using environment")
+        })
+        .ok()
+        .flatten()
+        .map(|setting| setting.value);
+    soundtime_p2p::P2pConfig::from_env_with_catalog_setting(stored.as_deref())
+}
+
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
@@ -222,7 +240,7 @@ async fn main() {
             .eq_ignore_ascii_case("true");
         if p2p_enabled {
             tracing::info!("starting P2P node (iroh)...");
-            let p2p_config = soundtime_p2p::P2pConfig::from_env();
+            let p2p_config = load_p2p_config(&db).await;
             match soundtime_p2p::P2pNode::start_with_storage(
                 p2p_config,
                 db.clone(),
@@ -667,6 +685,15 @@ async fn main() {
                     "/p2p/peers",
                     get(api::p2p::list_peers).post(api::p2p::add_peer),
                 )
+                .route("/p2p/peer-requests", get(api::p2p::list_peer_requests))
+                .route(
+                    "/p2p/peer-requests/{node_id}/approve",
+                    post(api::p2p::approve_peer_request),
+                )
+                .route(
+                    "/p2p/peer-requests/{node_id}/reject",
+                    post(api::p2p::reject_peer_request),
+                )
                 .route(
                     "/p2p/peers/{node_id}",
                     axum::routing::delete(api::p2p::remove_peer),
@@ -893,4 +920,40 @@ async fn healthz() -> Json<ApiStatus> {
         status: "ok",
         version: soundtime_p2p::build_version(),
     })
+}
+
+#[cfg(test)]
+mod p2p_boot_tests {
+    use super::*;
+    use sea_orm::{ConnectionTrait, Database, TransactionTrait};
+
+    #[tokio::test]
+    #[ignore = "requires TEST_DATABASE_URL for PostgreSQL"]
+    async fn boot_catalogue_setting_precedes_environment_fallback() -> anyhow::Result<()> {
+        let db = Database::connect(std::env::var("TEST_DATABASE_URL")?).await?;
+        let txn = db.begin().await?;
+        txn.execute_unprepared(
+            "CREATE TEMP TABLE instance_settings(
+                id uuid PRIMARY KEY,key text UNIQUE,value text,updated_at timestamptz)",
+        )
+        .await?;
+        std::env::set_var("P2P_EXPLICIT_CATALOG", "true");
+        assert!(load_p2p_config(&txn).await.explicit_catalog);
+
+        txn.execute_unprepared(
+            "INSERT INTO instance_settings VALUES
+             ('00000000-0000-0000-0000-000000000001','p2p_explicit_catalog','false',now())",
+        )
+        .await?;
+        assert!(!load_p2p_config(&txn).await.explicit_catalog);
+        txn.execute_unprepared(
+            "UPDATE instance_settings SET value='true' WHERE key='p2p_explicit_catalog'",
+        )
+        .await?;
+        assert!(load_p2p_config(&txn).await.explicit_catalog);
+
+        std::env::remove_var("P2P_EXPLICIT_CATALOG");
+        txn.rollback().await?;
+        Ok(())
+    }
 }
