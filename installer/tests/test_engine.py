@@ -277,10 +277,13 @@ class InstallationTests(unittest.TestCase):
                     engine.enable_lan(settings, Mock())
                 self.assertNotIn("0.0.0.0", (self.directory / "compose.override.yaml").read_text())
                 status.update(has_admin=True, setup_complete=True)
-                with patch.object(engine, "_lan_host", return_value="192.168.1.20"):
+                with patch.object(engine, "_lan_host", return_value="192.168.1.20"), \
+                        patch.object(engine, "_public_host", return_value=("203.0.113.10", False)):
                     result = engine.enable_lan(settings, Mock())
                 self.assertFalse(result["lanPending"])
                 self.assertEqual(result["lanUrl"], "http://192.168.1.20:8880/")
+                self.assertEqual(result["publicUrl"], "http://203.0.113.10:8880/")
+                self.assertEqual(result["localUrl"], "http://127.0.0.1:8880/")
 
     def test_download_preserves_cached_latest_and_pulls_missing_image(self):
         calls = []
@@ -294,6 +297,23 @@ class InstallationTests(unittest.TestCase):
             engine._download(self.directory, Mock())
         self.assertEqual([args for args in calls if args[0] == "pull"],
                          [("pull", "--quiet", "redis:7-alpine")])
+
+    def test_public_ip_detection_uses_curl_fallbacks_and_validates_addresses(self):
+        with patch.object(engine.shutil, "which", return_value="/usr/bin/curl"), \
+                patch.object(engine, "_address_command", side_effect=["999.1.1.1\n", "203.0.113.24\n"]) as command:
+            host, local_only = engine._public_host({"domain": "localhost"})
+        self.assertEqual((host, local_only), ("203.0.113.24", False))
+        self.assertEqual([call.args[0][-1] for call in command.call_args_list],
+                         ["https://api.ipify.org", "https://ifconfig.me"])
+        for call in command.call_args_list:
+            self.assertIn("--max-time", call.args[0])
+            self.assertIn("5", call.args[0])
+
+    def test_public_ip_detection_marks_interface_fallback_as_local(self):
+        with patch.object(engine.shutil, "which", return_value="/usr/bin/curl"), \
+                patch.object(engine, "_address_command", side_effect=["", "", "", "192.168.1.30 10.0.0.2\n"]):
+            host, local_only = engine._public_host({"domain": "localhost"})
+        self.assertEqual((host, local_only), ("192.168.1.30", True))
 
     def test_readiness_requires_database_and_frontend(self):
         for replies in (

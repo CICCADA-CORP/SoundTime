@@ -23,16 +23,35 @@ class RecommendationTests(unittest.TestCase):
             engine._configure(self.path, self.settings, lan=self.settings["access"] == "lan")
 
     def test_new_directory_uses_first_available_port_without_creating_files(self):
-        with patch.object(engine, "_check_port", side_effect=[ValueError(), ValueError(), None]) as check:
+        with patch.object(engine, "_running_as_root", return_value=False), \
+                patch.object(engine, "_check_port", side_effect=[ValueError(), ValueError(), None]) as check:
             plan = engine.recommend(self.path)
         self.assertEqual(plan["port"], 8882)
         self.assertEqual(plan["directory"], str(self.path))
         self.assertEqual([call.args[0] for call in check.call_args_list], [8880, 8881, 8882])
         self.assertFalse(self.path.exists())
 
+    def test_root_uses_port_80_when_available(self):
+        with patch.object(engine, "_running_as_root", return_value=True), \
+                patch.object(engine, "_check_port", return_value=None) as check:
+            plan = engine.recommend(self.path)
+        self.assertEqual(plan["port"], 80)
+        self.assertEqual(plan["access"], "lan")
+        self.assertEqual(check.call_args.args[:2], (80, "0.0.0.0"))
+        self.assertFalse(self.path.exists())
+
+    def test_root_falls_back_to_8880_when_port_80_is_occupied(self):
+        with patch.object(engine, "_running_as_root", return_value=True), \
+                patch.object(engine, "_check_port", side_effect=[ValueError(), None]) as check:
+            plan = engine.recommend(self.path)
+        self.assertEqual(plan["port"], 8880)
+        self.assertEqual([call.args[0] for call in check.call_args_list], [80, 8880])
+        self.assertFalse(self.path.exists())
+
     def test_all_candidate_ports_occupied_falls_back_to_failing_preflight(self):
         message = "Port 8880 is in use or reserved. Choose another port in the settings."
         with patch.object(engine, "_docker_ready", return_value="Docker"), \
+                patch.object(engine, "_running_as_root", return_value=False), \
                 patch.object(engine, "_check_port", side_effect=ValueError(message)) as check:
             plan = engine.recommend(self.path)
             self.assertEqual(check.call_count, 20)
