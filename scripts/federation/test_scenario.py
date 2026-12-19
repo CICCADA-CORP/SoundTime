@@ -290,10 +290,11 @@ class FederationScenarioTests(unittest.TestCase):
         local = scenario.Instance("A", "http://unused")
         provider = scenario.Instance("B", "http://unused")
         local.node_id, provider.node_id = "peer-a", "peer-b"
+        added = {"message": "peer added"}
 
         def local_response(path, **kwargs):
             if path == "/admin/p2p/peers" and kwargs.get("method") == "POST":
-                return {"message": "peer added"}
+                return added
             if path == "/admin/p2p/peers":
                 return [{"node_id": provider.node_id, "is_online": True}]
             return {"message": f"Pong {{ node_id: {provider.node_id} }}"}
@@ -313,6 +314,11 @@ class FederationScenarioTests(unittest.TestCase):
         provider.call.reset_mock()
         local.connect(provider, follow=False)
         provider.call.assert_not_called()
+
+        added["message"] = "peer added; catalogue subscription saved locally (peer not notified)"
+        provider.call = Mock(return_value=[])
+        with self.assertRaisesRegex(scenario.ScenarioError, "recorded no catalogue request"):
+            local.connect(provider, follow=True)
 
     def test_legacy_manual_add_preserves_omitted_follow(self):
         local = scenario.Instance("A", "http://unused")

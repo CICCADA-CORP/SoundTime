@@ -372,14 +372,18 @@ pub async fn add_peer(
     let started = chrono::Utc::now();
     match node.ping_peer(peer_addr).await {
         Ok(P2pMessage::Pong { track_count, .. }) => {
-            let preparing = if node.explicit_catalog() && follow {
+            let (preparing, notified) = if node.explicit_catalog() && follow {
                 match node.request_catalog_from_peer(node_id).await {
-                    Ok(()) => false,
-                    Err(soundtime_p2p::P2pError::CatalogPreparing) => true,
-                    Err(error) => return Err(peer_policy_error(error)),
+                    Ok(()) => (false, true),
+                    Err(soundtime_p2p::P2pError::CatalogPreparing) => (true, true),
+                    Err(error) => {
+                        tracing::warn!(peer = %payload.node_id, %error,
+                            "catalogue subscription saved locally; peer notification deferred");
+                        (false, false)
+                    }
                 }
             } else {
-                false
+                (false, true)
             };
             // Trigger peer exchange in background to discover wider network
             let p2p_clone = Arc::clone(&node);
@@ -393,8 +397,14 @@ pub async fn add_peer(
                 StatusCode::OK,
                 Json(MessageResponse {
                     message: format!(
-                        "peer {} added and responded to ping ({} tracks)",
-                        payload.node_id, track_count
+                        "peer {} added and responded to ping ({} tracks){}",
+                        payload.node_id,
+                        track_count,
+                        if notified {
+                            ""
+                        } else {
+                            "; catalogue subscription saved locally (peer not notified)"
+                        }
                     ),
                 }),
             ))

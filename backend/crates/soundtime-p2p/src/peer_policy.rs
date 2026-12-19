@@ -154,6 +154,20 @@ pub async fn permits_catalog_export(
     permits_export(db, id).await
 }
 
+/// A denied versioned-catalogue read is itself an incoming access request.
+/// Rejected and banned peers remain closed through `request_catalog_access`.
+pub async fn permits_catalog_reader(
+    db: &impl ConnectionTrait,
+    id: &str,
+    explicit_catalog: bool,
+) -> Result<bool, DbErr> {
+    if permits_catalog_export(db, id, explicit_catalog).await? {
+        return Ok(true);
+    }
+    request_catalog_access(db, id).await?;
+    Ok(false)
+}
+
 /// Only the authenticated owner of this identity supplies this value.
 pub async fn record_consent(db: &impl ConnectionTrait, id: &str, share: bool) -> Result<(), DbErr> {
     if !share {
@@ -274,9 +288,9 @@ mod tests {
         )
         .await?;
 
-        assert!(request_catalog_access(&txn, "requester").await?);
-        assert!(!request_catalog_access(&txn, "requester").await?);
-        assert!(!request_catalog_access(&txn, "blocked").await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "blocked", true).await?);
         assert!(!permits_catalog_export(&txn, "requester", true).await?);
 
         assert!(reject_catalog_request(&txn, "requester").await?);
@@ -284,13 +298,14 @@ mod tests {
         assert!(!rejected.followed);
         assert!(!rejected.banned);
         assert!(!permits_catalog_export(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
         assert!(!request_catalog_access(&txn, "requester").await?);
 
         assert!(approve_catalog_request(&txn, "requester").await?);
         let approved = get(&txn, "requester").await?;
         assert!(approved.followed);
         assert!(!approved.banned);
-        assert!(permits_catalog_export(&txn, "requester", true).await?);
+        assert!(permits_catalog_reader(&txn, "requester", true).await?);
         let state: String = txn
             .query_one(Statement::from_sql_and_values(
                 DbBackend::Postgres,

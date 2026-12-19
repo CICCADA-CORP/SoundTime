@@ -110,14 +110,16 @@ class Instance:
         return self.call("/admin/p2p/peers", method="POST", body=payload)
 
     def connect(self, other, follow=None):
-        self.add_peer(other, follow)
+        added = self.add_peer(other, follow)
         peers = self.call("/admin/p2p/peers")
         require(any(p["node_id"] == other.node_id and p["is_online"] for p in peers),
                 f"{self.name}: requested peer {other.name} is offline")
         # The existing add-peer route also returns HTTP 200 when the dial failed.
         self.ping(other)
         if follow is True:
-            other.approve_catalog_request(self)
+            approved = other.approve_catalog_request(self)
+            if "peer not notified" in added["message"]:
+                require(approved, f"{self.name}: {other.name} recorded no catalogue request")
 
     def ping(self, other):
         pong = self.call(f"/admin/p2p/peers/{other.node_id}/ping", method="POST")
