@@ -516,6 +516,7 @@ export default {
   "admin.settings.privateInstance": "Приватный экземпляр",
   "admin.settings.privateInstanceDesc": "При включении только авторизованные пользователи могут слушать музыку на этом экземпляре.",
   "admin.settings.privateWarning": "Этот экземпляр сейчас приватный. Неавторизованные пользователи будут перенаправлены на страницу входа.",
+  "admin.settings.p2pRestartRequired": "Для изменения этого параметра требуется перезапуск backend; работающий механизм P2P не изменится до перезапуска.",
   "admin.settings.publicListing": "Публичный каталог",
   "admin.settings.publicListingDesc": "Опубликовать этот экземпляр в публичном каталоге SoundTime. Другие пользователи смогут найти ваш экземпляр.",
   "admin.settings.publicListingActive": "Этот экземпляр указан в публичном каталоге SoundTime и виден всем.",

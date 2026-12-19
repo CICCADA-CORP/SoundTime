@@ -863,8 +863,7 @@ mod tests {
 
     #[test]
     fn default_listing_url_is_production() {
-        assert!(DEFAULT_LISTING_URL.starts_with("https://"));
-        assert!(DEFAULT_LISTING_URL.contains("soundtime-listing"));
+        assert_eq!(DEFAULT_LISTING_URL, "https://list.soundtime.app");
     }
 
     #[test]

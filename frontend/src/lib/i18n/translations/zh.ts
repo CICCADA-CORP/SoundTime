@@ -516,6 +516,7 @@ export default {
   "admin.settings.privateInstance": "私有实例",
   "admin.settings.privateInstanceDesc": "启用后，只有已登录用户才能访问和收听此实例上的音乐。",
   "admin.settings.privateWarning": "此实例当前为私有模式。未登录用户将被重定向到登录页面。",
+  "admin.settings.p2pRestartRequired": "更改此设置需要重启后端；正在运行的 P2P 引擎在重启前不会改变。",
   "admin.settings.publicListing": "公共目录",
   "admin.settings.publicListingDesc": "将此实例发布到 SoundTime 公共节点目录。其他用户可以发现您的实例。",
   "admin.settings.publicListingActive": "此实例已在 SoundTime 公共目录中列出，所有人均可见。",

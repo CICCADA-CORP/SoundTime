@@ -294,10 +294,18 @@ class InstallationTests(unittest.TestCase):
             self.assertEqual(reports, ["prepare", "download", "start", "verify"])
             self.assertTrue(result["lanPending"])
             self.assertTrue(result["url"].endswith("/setup"))
-            with patch.object(engine, "_port_owner", return_value=set()):
+            with patch.object(engine, "_docker", return_value=CompletedProcess([], 0, "", "")), \
+                    patch.object(engine, "_port_owner", return_value=set()) as owner:
+                with self.assertRaisesRegex(ValueError, "installation is stopped.*docker compose up -d"):
+                    engine.enable_lan(settings, Mock())
+                owner.assert_not_called()
+            running = CompletedProcess([], 0, "0123456789ab\n", "")
+            with patch.object(engine, "_docker", return_value=running), \
+                    patch.object(engine, "_port_owner", return_value=set()):
                 with self.assertRaisesRegex(ValueError, "have changed"):
                     engine.enable_lan(settings, Mock())
-            with patch.object(engine, "_port_owner", return_value={settings["port"]}):
+            with patch.object(engine, "_docker", return_value=running), \
+                    patch.object(engine, "_port_owner", return_value={settings["port"]}):
                 with self.assertRaisesRegex(RuntimeError, "Finish creating"):
                     engine.enable_lan(settings, Mock())
                 self.assertNotIn("0.0.0.0", (self.directory / "compose.override.yaml").read_text())

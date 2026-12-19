@@ -1779,6 +1779,9 @@
             <div class="p-4 flex items-center justify-between gap-4">
               <div class="min-w-0">
                 <p class="font-mono text-sm">{setting.key}</p>
+                {#if setting.key === "p2p_enabled"}
+                  <p class="mt-1 text-xs text-amber-400">{t('admin.settings.p2pRestartRequired')}</p>
+                {/if}
               </div>
               <div class="flex items-center gap-2 shrink-0">
                 {#if setting.value === "true" || setting.value === "false"}

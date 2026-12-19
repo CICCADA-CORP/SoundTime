@@ -90,6 +90,15 @@ pub struct MessageResponse {
     pub message: String,
 }
 
+fn p2p_disabled() -> (StatusCode, Json<MessageResponse>) {
+    (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(MessageResponse {
+            message: "P2P is disabled on this instance. Enable it with: sudo ./soundtime install --p2p (or --no-p2p to disable), then restart".to_string(),
+        }),
+    )
+}
+
 // ── Handlers ────────────────────────────────────────────────────
 
 /// GET /api/p2p/status — P2P node status (public, gated by instance privacy)
@@ -207,12 +216,7 @@ pub async fn add_peer(
     Json(payload): Json<AddPeerRequest>,
 ) -> Result<(StatusCode, Json<MessageResponse>), (StatusCode, Json<MessageResponse>)> {
     let Some(node) = get_p2p_node(&state) else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(MessageResponse {
-                message: "P2P node is not enabled".to_string(),
-            }),
-        ));
+        return Err(p2p_disabled());
     };
 
     let node_id: soundtime_p2p::NodeId = payload.node_id.parse().map_err(|_| {
@@ -393,12 +397,7 @@ pub async fn ping_peer(
     Path(peer_node_id): Path<String>,
 ) -> Result<Json<MessageResponse>, (StatusCode, Json<MessageResponse>)> {
     let Some(node) = get_p2p_node(&state) else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(MessageResponse {
-                message: "P2P node is not enabled".to_string(),
-            }),
-        ));
+        return Err(p2p_disabled());
     };
 
     let node_id: soundtime_p2p::NodeId = peer_node_id.parse().map_err(|_| {
@@ -600,12 +599,7 @@ pub async fn network_search(
     Query(params): Query<NetworkSearchQuery>,
 ) -> Result<Json<NetworkSearchResponse>, (StatusCode, Json<MessageResponse>)> {
     let Some(node) = get_p2p_node(&state) else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(MessageResponse {
-                message: "P2P node is not enabled".to_string(),
-            }),
-        ));
+        return Err(p2p_disabled());
     };
 
     let query = params.q.trim();
@@ -653,12 +647,7 @@ pub async fn trigger_library_resync(
     Path(peer_node_id): Path<String>,
 ) -> Result<Json<MessageResponse>, (StatusCode, Json<MessageResponse>)> {
     let Some(node) = get_p2p_node(&state) else {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(MessageResponse {
-                message: "P2P node is not enabled".to_string(),
-            }),
-        ));
+        return Err(p2p_disabled());
     };
 
     // Check if a sync is already running
@@ -871,6 +860,16 @@ mod tests {
         };
         let val = serde_json::to_value(&resp).unwrap();
         assert_eq!(val["message"], "peer added");
+    }
+
+    #[test]
+    fn test_p2p_disabled_error_is_actionable() {
+        let (status, Json(response)) = p2p_disabled();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            response.message,
+            "P2P is disabled on this instance. Enable it with: sudo ./soundtime install --p2p (or --no-p2p to disable), then restart"
+        );
     }
 
     // 5. NetworkGraphNode serialization
