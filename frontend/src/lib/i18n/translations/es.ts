@@ -524,7 +524,7 @@ export default {
   "admin.settings.listingDomainWarning": "El dominio del listing no está configurado o está establecido en localhost. El servidor de directorio no puede contactar tu instancia. Ingresa tu dominio público (ej: music.example.com) o establece la variable de entorno SOUNDTIME_DOMAIN.",
   "admin.settings.listingDomainPlaceholder": "music.example.com o 1.2.3.4:8880",
   "admin.settings.listingUrl": "URL del servidor de directorio",
-  "admin.settings.listingUrlDesc": "URL del servidor de directorio en el que registrarse. Cualquiera puede alojar su propio servidor de directorio. Por defecto: https://soundtime-listing-production.up.railway.app",
+  "admin.settings.listingUrlDesc": "URL del servidor de directorio en el que registrarse. Cualquiera puede alojar su propio servidor de directorio. Por defecto: https://list.soundtime.app",
   "admin.settings.listingStatusOk": "Esta instancia está registrada y visible en el directorio público.",
   "admin.settings.listingStatusError": "Error de registro",
   "admin.settings.listingStatusUnknown": "No se ha enviado ningún heartbeat. Haga clic en el botón para registrarse.",

@@ -22,7 +22,7 @@ use uuid::Uuid;
 const HEARTBEAT_INTERVAL_SECS: u64 = 300;
 
 /// Default listing server URL.
-const DEFAULT_LISTING_URL: &str = "https://soundtime-listing-production.up.railway.app";
+const DEFAULT_LISTING_URL: &str = "https://list.soundtime.app";
 
 /// Shared notifier so the admin API can wake up the worker immediately.
 static HEARTBEAT_NOTIFY: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);

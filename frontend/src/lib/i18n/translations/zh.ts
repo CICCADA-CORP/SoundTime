@@ -524,7 +524,7 @@ export default {
   "admin.settings.listingDomainWarning": "Listing 域名未配置或设置为 localhost。目录服务器无法访问您的实例。请输入您的公共域名（例如 music.example.com）或设置 SOUNDTIME_DOMAIN 环境变量。",
   "admin.settings.listingDomainPlaceholder": "music.example.com 或 1.2.3.4:8880",
   "admin.settings.listingUrl": "目录服务器 URL",
-  "admin.settings.listingUrlDesc": "要注册的目录服务器 URL。任何人都可以托管自己的目录服务器。默认：https://soundtime-listing-production.up.railway.app",
+  "admin.settings.listingUrlDesc": "要注册的目录服务器 URL。任何人都可以托管自己的目录服务器。默认：https://list.soundtime.app",
   "admin.settings.listingStatusOk": "此实例已注册并在公共目录中可见。",
   "admin.settings.listingStatusError": "注册失败",
   "admin.settings.listingStatusUnknown": "尚未发送心跳。点击下方按钮进行注册。",
