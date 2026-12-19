@@ -317,6 +317,8 @@ def _show(result):
             print(text("local_url") + "  " + local_url)
         if result.get("lanPending"):
             print(text("pending"))
+        elif result.get("access") == "local":
+            print(text("local_hint"))
         print(text("port_hint"))
 
 

@@ -1,3 +1,4 @@
+import errno
 import json
 import io
 import os
@@ -248,6 +249,18 @@ class InstallationTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Linux containers"):
                 engine._docker_ready()
 
+    def test_port_permission_error_is_distinct_from_address_in_use(self):
+        cases = (
+            (errno.EACCES, "Port 80 requires administrator rights. Run with sudo, or use a port above 1024 (e.g. --port 8880)."),
+            (errno.EADDRINUSE, "Port 80 is in use or reserved. Choose another port in the settings."),
+        )
+        for error_number, message in cases:
+            with self.subTest(error_number=error_number), patch.object(engine.socket, "socket") as factory:
+                factory.return_value.__enter__.return_value.bind.side_effect = OSError(error_number, "bind failed")
+                with self.assertRaises(ValueError) as caught:
+                    engine._check_port(80, "0.0.0.0", socket.SOCK_STREAM, None, "nginx", 80)
+                self.assertEqual(str(caught.exception), message)
+
     def test_preflight_occupied_port_can_be_retried(self):
         with patch.object(engine, "_docker_ready", return_value="Docker is available"):
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
@@ -259,6 +272,18 @@ class InstallationTests(unittest.TestCase):
                 self.assertEqual(response["checks"][-1]["id"], "ports")
             self.assertTrue(engine.preflight(settings)["ok"])
             self.assertFalse(self.directory.exists())
+
+    def test_local_root_install_reports_port_80_and_result_access(self):
+        settings = {**self.settings, "port": 80}
+        reports = []
+        status = {"has_admin": False, "setup_complete": False}
+        with patch.object(engine, "_running_as_root", return_value=True), \
+                patch.object(engine, "_validate_preflight"), patch.object(engine, "_compose"), \
+                patch.object(engine, "_download"), patch.object(engine, "_readiness", return_value=status):
+            result = engine.install(settings, lambda stage, message: reports.append((stage, message)))
+        self.assertIn(("prepare", "Running as root, binding to port 80."), reports)
+        self.assertEqual(result["access"], "local")
+        self.assertFalse(result["lanPending"])
 
     def test_lan_requires_finished_onboarding_and_owned_port(self):
         settings = {**self.settings, "access": "lan"}
