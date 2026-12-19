@@ -3,8 +3,8 @@
 set -eu
 umask 077
 
-url=https://github.com/CICCADA-CORP/SoundTime/releases/download/installer-v2.0.2/SoundTime-CLI.zip
-expected=1b03b96e8942ebb4d6ae03abefdafe95acb58b3bf41513fb252747c507177afd
+url=https://github.com/CICCADA-CORP/SoundTime/releases/download/installer-v2.0.3/SoundTime-CLI.zip
+expected=6811fdbb864c649d2a660416252893d6fca2f44aeadf2f0572964ac190cfb3ca
 
 if command -v unzip >/dev/null 2>&1; then
     extractor=unzip

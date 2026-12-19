@@ -6,9 +6,9 @@ powershell.exe -NoLogo -NoProfile -Command ^
   "$null = New-Item -ItemType Directory -Path $root;" ^
   "try {" ^
   "    $zip = Join-Path $root 'SoundTime-CLI.zip';" ^
-  "    $url = 'https://github.com/CICCADA-CORP/SoundTime/releases/download/installer-v2.0.2/SoundTime-CLI.zip';" ^
-  "    $expected = '1b03b96e8942ebb4d6ae03abefdafe95acb58b3bf41513fb252747c507177afd';" ^
-  "    Write-Host 'SoundTime CLI 2.0.2 ...';" ^
+  "    $url = 'https://github.com/CICCADA-CORP/SoundTime/releases/download/installer-v2.0.3/SoundTime-CLI.zip';" ^
+  "    $expected = '6811fdbb864c649d2a660416252893d6fca2f44aeadf2f0572964ac190cfb3ca';" ^
+  "    Write-Host 'SoundTime CLI 2.0.3 ...';" ^
   "    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12;" ^
   "    $client = New-Object Net.WebClient;" ^
   "    try { $client.DownloadFile($url, $zip) } finally { $client.Dispose() };" ^
