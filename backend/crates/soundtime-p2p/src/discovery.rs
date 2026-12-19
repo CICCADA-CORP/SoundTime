@@ -66,6 +66,11 @@ impl PeerRegistry {
         }
     }
 
+    /// Register presence without discarding the last announced catalog size.
+    pub async fn touch_peer(&self, node_id: &str) {
+        self.update_peer(node_id, None, None, None).await;
+    }
+
     /// Register or update a peer.
     pub async fn upsert_peer(&self, node_id: &str, name: Option<String>, track_count: u64) {
         self.upsert_peer_versioned(node_id, name, track_count, None)
@@ -78,6 +83,17 @@ impl PeerRegistry {
         node_id: &str,
         name: Option<String>,
         track_count: u64,
+        version: Option<String>,
+    ) {
+        self.update_peer(node_id, name, Some(track_count), version)
+            .await;
+    }
+
+    async fn update_peer(
+        &self,
+        node_id: &str,
+        name: Option<String>,
+        track_count: Option<u64>,
         version: Option<String>,
     ) {
         let mut peers = self.peers.write().await;
@@ -95,7 +111,9 @@ impl PeerRegistry {
         info.last_seen = now;
         info.checked_at = now;
         info.is_online = true;
-        info.track_count = track_count;
+        if let Some(track_count) = track_count {
+            info.track_count = track_count;
+        }
         if name.is_some() {
             info.name = name;
         }
