@@ -38,7 +38,7 @@ Use this option for another Mac or PC, a dedicated server, a virtual private ser
 Use a NAS with an x86-64 or ARM64 processor and a Linux container manager, such as Synology Container Manager or QNAP Container Station.
 
 1. Choose **Another machine → Prepare an archive for a NAS without SSH**, then **Synology**, **QNAP** or **Other NAS with Docker**. This selects the suggested project folder for your NAS.
-2. Choose a dedicated project folder **on the NAS**. To listen from other devices on your home network, use **Local network after setup**. The NAS project protects first-time network access with a temporary password.
+2. Choose a dedicated project folder **on the NAS**. To listen from other devices, use **Open on all interfaces after setup (internet if your firewall allows)**. The NAS project protects first-time network access with a temporary password.
 3. Save the project ZIP and extract it into that exact folder on the NAS. Copy the hidden `.env` file, the `docker/` folder, `README.txt` and all other files from the archive. Keep the ZIP and the extracted project on a private share. They contain credentials for this installation.
 
 ### Synology Container Manager

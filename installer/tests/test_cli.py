@@ -122,6 +122,28 @@ class TerminalTests(unittest.TestCase):
                        "localUrl": "http://127.0.0.1:8880/", "publicAddressLocal": True})
         self.assertIn("http://192.168.1.20:8880/ (local address — could not detect public IP)", output.getvalue())
 
+    def test_access_menu_describes_all_interface_exposure(self):
+        output = io.StringIO()
+        with patch("builtins.input", return_value=""), contextlib.redirect_stdout(output):
+            selected = cli._choice("access", ("loopback", "lan"))
+        self.assertEqual(selected, "loopback")
+        self.assertIn("Open on all interfaces after setup (internet if your firewall allows)", output.getvalue())
+        self.assertNotIn("Local network after setup", output.getvalue())
+
+    def test_local_only_hint_is_limited_to_local_completed_installs(self):
+        hint = "This instance is reachable only on this machine. To open it to your network later, run: ./soundtime enable-lan"
+        cases = (
+            ({"access": "local", "lanPending": False}, True),
+            ({"access": "local", "lanPending": True}, False),
+            ({"access": "lan", "lanPending": False}, False),
+        )
+        for access, expected in cases:
+            with self.subTest(access=access):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    cli._show({"ok": True, "url": "http://127.0.0.1:8880/", **access})
+                self.assertEqual(hint in output.getvalue(), expected)
+
     def test_wizard_first_question_and_cancel_before_writes(self):
         prompts = []
         def response(prompt):

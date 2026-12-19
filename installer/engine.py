@@ -445,9 +445,11 @@ def _check_port(port, host, kind, meta, service, internal):
             if os.name == "nt":
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
             sock.bind((host, port))
-    except OSError:
+    except OSError as exc:
         if meta and port in _port_owner(meta["project"], service, internal, kind == socket.SOCK_DGRAM):
             return
+        if isinstance(exc, PermissionError) or exc.errno == errno.EACCES:
+            raise ValueError(f"Port {port} requires administrator rights. Run with sudo, or use a port above 1024 (e.g. --port 8880).") from None
         raise ValueError(f"Port {port} is in use or reserved. Choose another port in the settings.") from None
 
 
@@ -635,7 +637,7 @@ def _public_host(settings):
 def _result(settings, status, lan=False):
     base = f"http://127.0.0.1:{settings['port']}"
     result = {"directory": settings["directory"], "url": base + ("/" if status["setup_complete"] else "/setup"),
-              "lanPending": settings["access"] == "lan" and not lan}
+              "access": settings["access"], "lanPending": settings["access"] == "lan" and not lan}
     if settings.get("musicDirectory"):
         result["musicDirectory"] = settings["musicDirectory"]
     if settings.get("storage", {}).get("kind") == "s3":
@@ -685,7 +687,7 @@ def install(settings, report):
     path = Path(s["directory"])
     report("prepare", "Checking Docker, the folder and the ports.")
     if _running_as_root() and s["port"] == 80:
-        report("prepare", "running as root, binding to port 80")
+        report("prepare", "Running as root, binding to port 80.")
     _validate_preflight(s)
     with _lock(path):
         _prepare(path)
