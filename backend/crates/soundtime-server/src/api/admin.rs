@@ -44,15 +44,28 @@ pub async fn get_settings(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(Json(
-        settings
-            .into_iter()
-            .map(|s| SettingResponse {
-                key: s.key,
-                value: s.value,
-            })
-            .collect(),
-    ))
+    let mut responses: Vec<_> = settings
+        .into_iter()
+        .map(|s| SettingResponse {
+            key: s.key,
+            value: s.value,
+        })
+        .collect();
+    // Expose the effective environment fallback until the first admin write.
+    if !responses
+        .iter()
+        .any(|setting| setting.key == "p2p_explicit_catalog")
+    {
+        responses.push(SettingResponse {
+            key: "p2p_explicit_catalog".into(),
+            value: std::env::var("P2P_EXPLICIT_CATALOG")
+                .is_ok_and(|value| value.eq_ignore_ascii_case("true"))
+                .to_string(),
+        });
+        responses.sort_by(|left, right| left.key.cmp(&right.key));
+    }
+
+    Ok(Json(responses))
 }
 
 #[derive(Deserialize)]
@@ -66,7 +79,9 @@ pub async fn update_setting(
     Path(key): Path<String>,
     Json(body): Json<UpdateSettingRequest>,
 ) -> Result<Json<SettingResponse>, (StatusCode, Json<serde_json::Value>)> {
-    if key == super::webradios::SETTING && !matches!(body.value.as_str(), "true" | "false") {
+    if (key == super::webradios::SETTING || key == "p2p_explicit_catalog")
+        && !matches!(body.value.as_str(), "true" | "false")
+    {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(serde_json::json!({"error":"Expected true or false"})),

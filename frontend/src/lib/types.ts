@@ -255,10 +255,18 @@ export interface P2pStatus {
 export interface P2pPeer {
   node_id: string;
   catalog_followed?: boolean | null;
+  explicit_catalog?: boolean | null;
   name: string | null;
   version: string | null;
   track_count: number;
   last_seen: string;
+  is_online: boolean;
+}
+
+export interface P2pPeerRequest {
+  node_id: string;
+  name: string | null;
+  requested_at: string;
   is_online: boolean;
 }
 

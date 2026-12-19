@@ -23,6 +23,7 @@ function openPeers(explicit: boolean) {
       followed = JSON.parse(String(options.body)).followed;
       return Response.json({message:"Saved"});
     }
+    if (url === "/api/admin/p2p/peer-requests") return Response.json([]);
     return Response.json(null);
   });
   vi.stubGlobal("fetch",fetch);

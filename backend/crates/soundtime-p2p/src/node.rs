@@ -346,6 +346,12 @@ impl Default for P2pConfig {
 impl P2pConfig {
     /// Build config from environment variables.
     pub fn from_env() -> Self {
+        Self::from_env_with_catalog_setting(None)
+    }
+
+    /// Build the boot configuration, preferring the persisted catalogue mode.
+    /// An absent or empty setting retains the environment fallback.
+    pub fn from_env_with_catalog_setting(catalog_setting: Option<&str>) -> Self {
         let blobs_dir = std::env::var("P2P_BLOBS_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("data/p2p/blobs"));
@@ -362,8 +368,11 @@ impl P2pConfig {
         let enable_local_discovery = std::env::var("P2P_LOCAL_DISCOVERY")
             .unwrap_or_else(|_| "true".to_string())
             .eq_ignore_ascii_case("true");
-        let explicit_catalog =
-            std::env::var("P2P_EXPLICIT_CATALOG").is_ok_and(|v| v.eq_ignore_ascii_case("true"));
+        let explicit_catalog = catalog_setting
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .or_else(|| std::env::var("P2P_EXPLICIT_CATALOG").ok())
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"));
         let flag = |name, fallback| {
             std::env::var(name)
                 .ok()
@@ -4552,6 +4561,16 @@ mod tests {
         assert!(cfg.seed_peers.is_empty());
         assert_eq!(cfg.audio_storage_path, PathBuf::from("data/music"));
         assert!(cfg.metadata_storage_path.is_none());
+    }
+
+    #[test]
+    fn test_config_catalog_setting_overrides_environment() {
+        std::env::set_var("P2P_EXPLICIT_CATALOG", "true");
+        let cfg = P2pConfig::from_env_with_catalog_setting(Some("false"));
+        assert!(!cfg.explicit_catalog);
+        let cfg = P2pConfig::from_env_with_catalog_setting(Some("true"));
+        assert!(cfg.explicit_catalog);
+        std::env::remove_var("P2P_EXPLICIT_CATALOG");
     }
 
     #[test]
