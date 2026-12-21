@@ -1392,7 +1392,8 @@ impl P2pNode {
         Ok(true)
     }
 
-    /// Refuse catalogue export without imposing a total peer ban.
+    /// Reject a pending catalogue request or revoke an existing approval
+    /// without changing the local subscription or imposing a total peer ban.
     pub async fn reject_catalog_request(&self, id: EndpointId) -> Result<bool, P2pError> {
         let peer = id.to_string();
         if !crate::peer_policy::reject_catalog_request(&self.db, &peer).await? {

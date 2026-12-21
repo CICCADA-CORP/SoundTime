@@ -292,7 +292,7 @@ pub async fn approve_peer_request(
     }))
 }
 
-/// POST /api/admin/p2p/peer-requests/{node_id}/reject
+/// POST /api/admin/p2p/peer-requests/{node_id}/reject — reject or revoke access.
 pub async fn reject_peer_request(
     State(state): State<Arc<AppState>>,
     Path(peer_node_id): Path<String>,
