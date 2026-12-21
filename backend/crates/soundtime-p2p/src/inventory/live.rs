@@ -174,7 +174,7 @@ impl P2pNode {
                 .context("catalogue server at capacity")?;
             tokio::time::timeout(RPC_TIMEOUT, async {
                 ensure!(
-                    crate::peer_policy::permits_catalog_export(
+                    crate::peer_policy::permits_catalog_reader(
                         &self.db,
                         &peer.to_string(),
                         self.explicit_catalog(),

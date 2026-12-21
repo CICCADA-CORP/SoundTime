@@ -33,6 +33,7 @@ pub struct Policy {
     pub followed: bool,
     pub banned: bool,
     pub source_disabled: bool,
+    pub request_state: Option<String>,
 }
 
 pub async fn get(db: &impl ConnectionTrait, id: &str) -> Result<Policy, DbErr> {
@@ -40,12 +41,14 @@ pub async fn get(db: &impl ConnectionTrait, id: &str) -> Result<Policy, DbErr> {
         "SELECT COALESCE((SELECT is_followed FROM federation_peer_policies WHERE node_id=$1), false) AS followed,
                 COALESCE((SELECT source_disabled FROM federation_peer_policies WHERE node_id=$1), false) AS source_disabled,
                 COALESCE((SELECT is_banned FROM federation_peer_policies WHERE node_id=$1), false)
-                OR EXISTS (SELECT 1 FROM blocked_domains WHERE domain=$1) AS banned", [id.into()]))
+                OR EXISTS (SELECT 1 FROM blocked_domains WHERE domain=$1) AS banned,
+                (SELECT request_state FROM federation_peer_policies WHERE node_id=$1) AS request_state", [id.into()]))
         .await?.ok_or_else(|| DbErr::Custom("missing peer policy result".into()))?;
     Ok(Policy {
         followed: row.try_get("", "followed")?,
         banned: row.try_get("", "banned")?,
         source_disabled: row.try_get("", "source_disabled")?,
+        request_state: row.try_get("", "request_state")?,
     })
 }
 
@@ -73,13 +76,12 @@ pub async fn request_catalog_access(db: &impl ConnectionTrait, id: &str) -> Resu
 }
 
 /// Approve a pending request, or reverse an earlier rejection explicitly.
-/// Approval and export permission are committed in the same statement.
+/// Incoming export permission never changes the local subscription or sources.
 pub async fn approve_catalog_request(db: &impl ConnectionTrait, id: &str) -> Result<bool, DbErr> {
     let row = db
         .query_one(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "UPDATE federation_peer_policies SET
-           is_followed=true,source_disabled=false,request_state='approved'
+            "UPDATE federation_peer_policies SET request_state='approved'
          WHERE node_id=$1 AND request_state IN ('pending','rejected')
            AND NOT is_banned
            AND NOT EXISTS(SELECT FROM blocked_domains WHERE domain=$1)
@@ -90,13 +92,14 @@ pub async fn approve_catalog_request(db: &impl ConnectionTrait, id: &str) -> Res
     Ok(row.is_some())
 }
 
-/// Reject catalogue export without blocking any other P2P exchange.
+/// Reject a pending request or revoke an approval without changing the local
+/// subscription, disabling sources, or blocking any other P2P exchange.
 pub async fn reject_catalog_request(db: &impl ConnectionTrait, id: &str) -> Result<bool, DbErr> {
     let row = db
         .query_one(Statement::from_sql_and_values(
             DbBackend::Postgres,
-            "UPDATE federation_peer_policies SET is_followed=false,request_state='rejected'
-         WHERE node_id=$1 AND request_state='pending'
+            "UPDATE federation_peer_policies SET request_state='rejected'
+         WHERE node_id=$1 AND request_state IN ('pending','approved')
          RETURNING node_id",
             [id.into()],
         ))
@@ -142,16 +145,41 @@ pub async fn permits_export(db: &impl ConnectionTrait, id: &str) -> Result<bool,
 }
 
 /// Explicit-catalogue instances export only to approved peers, independently
-/// of whether the HTTP instance itself is public or private.
+/// of whether the HTTP instance itself is public or private. A local follow
+/// remains an implicit approval for legacy peers that never send a request;
+/// an explicit pending or rejected state takes precedence over that fallback.
 pub async fn permits_catalog_export(
     db: &impl ConnectionTrait,
     id: &str,
     explicit_catalog: bool,
 ) -> Result<bool, DbErr> {
-    if explicit_catalog && !get(db, id).await?.followed {
-        return Ok(false);
+    if explicit_catalog {
+        let policy = get(db, id).await?;
+        match policy.request_state.as_deref() {
+            // Approval is an incoming catalogue grant, not an outgoing
+            // subscription. It must therefore also satisfy the private-instance
+            // gate without setting `is_followed`, while bans still apply.
+            Some("approved") => return Ok(!policy.banned),
+            Some(_) => return Ok(false),
+            None if !policy.followed => return Ok(false),
+            None => {}
+        }
     }
     permits_export(db, id).await
+}
+
+/// A denied versioned-catalogue read is itself an incoming access request.
+/// Rejected and banned peers remain closed through `request_catalog_access`.
+pub async fn permits_catalog_reader(
+    db: &impl ConnectionTrait,
+    id: &str,
+    explicit_catalog: bool,
+) -> Result<bool, DbErr> {
+    if permits_catalog_export(db, id, explicit_catalog).await? {
+        return Ok(true);
+    }
+    request_catalog_access(db, id).await?;
+    Ok(false)
 }
 
 /// Only the authenticated owner of this identity supplies this value.
@@ -260,7 +288,7 @@ mod tests {
 
     #[tokio::test]
     #[ignore = "requires TEST_DATABASE_URL for PostgreSQL"]
-    async fn catalogue_request_rejection_and_approval_control_export() -> anyhow::Result<()> {
+    async fn catalogue_requests_are_independent_from_subscriptions() -> anyhow::Result<()> {
         let db = Database::connect(std::env::var("TEST_DATABASE_URL")?).await?;
         let txn = db.begin().await?;
         txn.execute_unprepared(
@@ -270,37 +298,97 @@ mod tests {
                 requested_at timestamptz,request_state text);
              CREATE TEMP TABLE blocked_domains(domain text PRIMARY KEY);
              CREATE TEMP TABLE instance_settings(key text PRIMARY KEY,value text);
-             INSERT INTO blocked_domains VALUES('blocked')",
+             INSERT INTO blocked_domains VALUES('blocked');
+             INSERT INTO instance_settings VALUES('instance_private','true')",
         )
         .await?;
 
-        assert!(request_catalog_access(&txn, "requester").await?);
-        assert!(!request_catalog_access(&txn, "requester").await?);
-        assert!(!request_catalog_access(&txn, "blocked").await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "blocked", true).await?);
         assert!(!permits_catalog_export(&txn, "requester", true).await?);
+        assert_eq!(
+            get(&txn, "requester").await?.request_state.as_deref(),
+            Some("pending")
+        );
 
         assert!(reject_catalog_request(&txn, "requester").await?);
         let rejected = get(&txn, "requester").await?;
         assert!(!rejected.followed);
+        assert!(!rejected.source_disabled);
         assert!(!rejected.banned);
+        assert_eq!(rejected.request_state.as_deref(), Some("rejected"));
         assert!(!permits_catalog_export(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
         assert!(!request_catalog_access(&txn, "requester").await?);
 
+        // Approval grants incoming access without subscribing to the requester,
+        // including when the HTTP instance itself is private.
         assert!(approve_catalog_request(&txn, "requester").await?);
         let approved = get(&txn, "requester").await?;
-        assert!(approved.followed);
+        assert!(!approved.followed);
+        assert!(!approved.source_disabled);
         assert!(!approved.banned);
+        assert_eq!(approved.request_state.as_deref(), Some("approved"));
         assert!(permits_catalog_export(&txn, "requester", true).await?);
-        let state: String = txn
-            .query_one(Statement::from_sql_and_values(
-                DbBackend::Postgres,
-                "SELECT request_state FROM federation_peer_policies WHERE node_id=$1",
-                ["requester".into()],
-            ))
-            .await?
-            .expect("approved request")
-            .try_get("", "request_state")?;
-        assert_eq!(state, "approved");
+        assert!(permits_catalog_reader(&txn, "requester", true).await?);
+
+        // Repeating the retention scenario's presence-only connection must not
+        // disable the requester as a mirror source or revoke its reader grant.
+        follow(&txn, "requester", false).await?;
+        let presence_only = get(&txn, "requester").await?;
+        assert!(!presence_only.followed);
+        assert!(!presence_only.source_disabled);
+        assert_eq!(presence_only.request_state.as_deref(), Some("approved"));
+        assert!(permits_catalog_export(&txn, "requester", true).await?);
+
+        // Rejecting an approved request revokes export. A later approval can
+        // reverse that rejection without requiring a new pending request.
+        assert!(reject_catalog_request(&txn, "requester").await?);
+        assert!(!permits_catalog_export(&txn, "requester", true).await?);
+        assert!(!permits_catalog_reader(&txn, "requester", true).await?);
+        assert!(approve_catalog_request(&txn, "requester").await?);
+        assert!(permits_catalog_export(&txn, "requester", true).await?);
+
+        // Incoming rejection also takes precedence over the legacy follow
+        // fallback, but it must not unsubscribe or disable the peer's sources.
+        follow(&txn, "requester", true).await?;
+        assert!(reject_catalog_request(&txn, "requester").await?);
+        let rejected_follow = get(&txn, "requester").await?;
+        assert!(rejected_follow.followed);
+        assert!(!rejected_follow.source_disabled);
+        assert_eq!(rejected_follow.request_state.as_deref(), Some("rejected"));
+        assert!(!permits_catalog_export(&txn, "requester", true).await?);
+
+        // A real unfollow still disables sources, and following again re-enables
+        // them. With no explicit request, local follow remains the legacy grant.
+        follow(&txn, "subscriber", true).await?;
+        let followed = get(&txn, "subscriber").await?;
+        assert!(followed.followed);
+        assert!(!followed.source_disabled);
+        assert_eq!(followed.request_state, None);
+        assert!(permits_catalog_export(&txn, "subscriber", true).await?);
+        assert!(!request_catalog_access(&txn, "subscriber").await?);
+        follow(&txn, "subscriber", false).await?;
+        let unfollowed = get(&txn, "subscriber").await?;
+        assert!(!unfollowed.followed);
+        assert!(unfollowed.source_disabled);
+        assert!(!permits_catalog_export(&txn, "subscriber", true).await?);
+        follow(&txn, "subscriber", true).await?;
+        let refollowed = get(&txn, "subscriber").await?;
+        assert!(refollowed.followed);
+        assert!(!refollowed.source_disabled);
+        assert!(permits_catalog_export(&txn, "subscriber", true).await?);
+
+        // Approval is orthogonal to a source disabled by an earlier unfollow.
+        follow(&txn, "disabled-source", true).await?;
+        follow(&txn, "disabled-source", false).await?;
+        assert!(request_catalog_access(&txn, "disabled-source").await?);
+        assert!(approve_catalog_request(&txn, "disabled-source").await?);
+        let disabled_source = get(&txn, "disabled-source").await?;
+        assert!(!disabled_source.followed);
+        assert!(disabled_source.source_disabled);
+        assert!(permits_catalog_export(&txn, "disabled-source", true).await?);
 
         txn.rollback().await?;
         Ok(())
